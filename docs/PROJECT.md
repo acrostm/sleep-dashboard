@@ -501,4 +501,4 @@ npm run deploy
 - 访问控制：Cloudflare Access 已启用，只允许所有者邮箱通过一次性 PIN 登录；`/api/ingest/sleep` 与 `/api/health` 为 Bypass，写入仍需独立 Bearer Token。Access 登录后 Worker 识别 `ACCESS_ALLOWED_EMAIL`，不再要求看板密码；看板密码作为备用登录保留。
 - AI 模型：`@cf/meta/llama-3.1-8b-instruct-fast`。原计划的 GLM 模型会先输出 reasoning 且容易耗尽 token 导致正文为空，已切换。分析生成每次最多处理一个周期，优先补齐缺失周期，避免单次请求超时。
 - 数据同步：Muse 定时任务 `sleep-dashboard-sync` 每 30 分钟同步最近 90 天 Apple Health 睡眠数据，成功静默。
-- GitHub：目标仓库为 `acrostm/sleep-dashboard`。Muse GitHub App 没有创建仓库所需的 Administration 权限，仓库需由所有者先创建为空的私有仓库，并在 GitHub App 安装设置中选中该仓库，之后才能推送代码。仓库内已包含 GitHub Actions 部署工作流，配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` 两个 Secrets 后，push 到 `main` 即自动部署。
+- GitHub：私有仓库 `acrostm/sleep-dashboard` 已创建，代码已推送到 `main`（Muse GitHub App 无建仓与 workflow 文件权限，仓库由所有者创建，`.github/workflows/deploy.yml` 需经所有者浏览器或手动添加）。配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` 两个 Secrets 后，push 到 `main` 即自动部署。
