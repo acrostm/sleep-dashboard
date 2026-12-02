@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { inferSleepStatus } from "../src/status.js";
+import { parseLocalDateTime, sleepDateKeyForInstant } from "../src/time.js";
+
+test("parses Asia/Shanghai local time to UTC", () => {
+  const date = parseLocalDateTime("2026-12-02 11:38:00", "Asia/Shanghai");
+  assert.equal(date.toISOString(), "2026-12-02T03:38:00.000Z");
+});
+
+test("assigns after-midnight sleep to previous sleep date", () => {
+  const date = new Date("2026-12-02T10:12:00.000Z"); // 02:12 in Vancouver
+  assert.equal(sleepDateKeyForInstant(date, "America/Vancouver"), "2026-12-01");
+});
+
+test("infers just woke from a recently ended session", () => {
+  const now = new Date("2026-12-02T16:00:00.000Z");
+  const status = inferSleepStatus({
+    now,
+    ownerTimeZone: "America/Vancouver",
+    sessions: [
+      {
+        startUtc: Math.floor(Date.parse("2026-12-02T08:00:00.000Z") / 1000),
+        endUtc: Math.floor(Date.parse("2026-12-02T15:40:00.000Z") / 1000),
+        asleepSec: 7 * 3600,
+      },
+    ],
+    sync: { finishedAt: Math.floor(now.getTime() / 1000) },
+  });
+  assert.equal(status.state, "just_woke");
+});
+
+test("aggressively infers likely asleep inside habitual window", () => {
+  const sessions = [];
+  for (let day = 20; day >= 1; day -= 1) {
+    const start = Date.UTC(2026, 10, 30 - day, 8, 0, 0); // 00:00 Vancouver
+    sessions.push({
+      startUtc: Math.floor(start / 1000),
+      endUtc: Math.floor((start + 8 * 3600000) / 1000),
+      asleepSec: 7.5 * 3600,
+    });
+  }
+  const now = new Date("2026-12-02T11:00:00.000Z"); // 03:00 Vancouver
+  const status = inferSleepStatus({
+    now,
+    ownerTimeZone: "America/Vancouver",
+    sessions,
+    sync: { finishedAt: Math.floor(now.getTime() / 1000) - 3600 },
+  });
+  assert.equal(status.state, "likely_asleep");
+  assert.ok(status.confidence >= 0.7);
+});
