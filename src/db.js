@@ -1,0 +1,175 @@
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS sleep_sessions (
+    id TEXT PRIMARY KEY,
+    start_utc INTEGER NOT NULL,
+    end_utc INTEGER NOT NULL,
+    source_timezone TEXT,
+    asleep_sec INTEGER NOT NULL DEFAULT 0,
+    in_bed_sec INTEGER NOT NULL DEFAULT 0,
+    core_sec INTEGER NOT NULL DEFAULT 0,
+    deep_sec INTEGER NOT NULL DEFAULT 0,
+    rem_sec INTEGER NOT NULL DEFAULT 0,
+    awake_sec INTEGER NOT NULL DEFAULT 0,
+    unspecified_sec INTEGER NOT NULL DEFAULT 0,
+    efficiency REAL,
+    quality_score REAL,
+    awakenings INTEGER,
+    raw_json TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_sleep_sessions_start_utc ON sleep_sessions(start_utc)",
+  "CREATE INDEX IF NOT EXISTS idx_sleep_sessions_end_utc ON sleep_sessions(end_utc)",
+  `CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    record_count INTEGER NOT NULL DEFAULT 0,
+    coverage_complete INTEGER,
+    data_latest_at INTEGER,
+    source_latest_at INTEGER,
+    message TEXT
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_sync_runs_finished_at ON sync_runs(finished_at DESC)",
+  `CREATE TABLE IF NOT EXISTS analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    period_type TEXT NOT NULL,
+    period_start_utc INTEGER NOT NULL,
+    period_end_utc INTEGER NOT NULL,
+    generated_at INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    body_md TEXT NOT NULL,
+    metrics_json TEXT NOT NULL,
+    metrics_hash TEXT NOT NULL,
+    UNIQUE(period_type, period_start_utc, period_end_utc)
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_analyses_period_generated ON analyses(period_type, generated_at DESC)",
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS auth_attempts (
+    ip_hash TEXT PRIMARY KEY,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
+];
+
+let schemaPromise;
+
+export function ensureSchema(env) {
+  if (!schemaPromise) {
+    schemaPromise = env.DB.batch(SCHEMA_STATEMENTS.map((sql) => env.DB.prepare(sql))).catch((error) => {
+      schemaPromise = undefined;
+      throw error;
+    });
+  }
+  return schemaPromise;
+}
+
+export function rowToSession(row) {
+  return {
+    id: row.id,
+    startUtc: row.start_utc,
+    endUtc: row.end_utc,
+    sourceTimezone: row.source_timezone,
+    asleepSec: row.asleep_sec,
+    inBedSec: row.in_bed_sec,
+    coreSec: row.core_sec,
+    deepSec: row.deep_sec,
+    remSec: row.rem_sec,
+    awakeSec: row.awake_sec,
+    unspecifiedSec: row.unspecified_sec,
+    efficiency: row.efficiency,
+    qualityScore: row.quality_score,
+    awakenings: row.awakenings,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function getSessions(env, { sinceUtc = 0, limit = 2000 } = {}) {
+  const result = await env.DB.prepare(
+    `SELECT * FROM sleep_sessions
+     WHERE end_utc >= ?
+     ORDER BY start_utc ASC
+     LIMIT ?`,
+  )
+    .bind(sinceUtc, limit)
+    .all();
+  return (result.results || []).map(rowToSession);
+}
+
+export async function getSettings(env) {
+  const result = await env.DB.prepare("SELECT key, value FROM settings").all();
+  const stored = Object.fromEntries((result.results || []).map((row) => [row.key, row.value]));
+  return {
+    ownerTimeZone: stored.owner_timezone || env.OWNER_TIMEZONE || "America/Vancouver",
+    targetSleepMinutes: Number(stored.target_sleep_minutes || env.TARGET_SLEEP_MINUTES || 480),
+    targetBedtime: stored.target_bedtime || env.TARGET_BEDTIME || "00:00",
+    syncIntervalMinutes: Number(stored.sync_interval_minutes || env.SYNC_INTERVAL_MINUTES || 30),
+  };
+}
+
+export async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    `INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  )
+    .bind(key, String(value), Math.floor(Date.now() / 1000))
+    .run();
+}
+
+export async function getLatestSync(env) {
+  const row = await env.DB.prepare(
+    "SELECT * FROM sync_runs ORDER BY finished_at DESC LIMIT 1",
+  ).first();
+  if (!row) return null;
+  return {
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    status: row.status,
+    recordCount: row.record_count,
+    coverageComplete: row.coverage_complete === null ? null : Boolean(row.coverage_complete),
+    dataLatestAt: row.data_latest_at,
+    sourceLatestAt: row.source_latest_at,
+    message: row.message,
+  };
+}
+
+export async function getLatestAnalyses(env) {
+  const result = await env.DB.prepare(
+    `SELECT a.*
+     FROM analyses a
+     JOIN (
+       SELECT period_type, MAX(generated_at) AS generated_at
+       FROM analyses
+       GROUP BY period_type
+     ) latest
+       ON latest.period_type = a.period_type
+      AND latest.generated_at = a.generated_at
+     ORDER BY a.period_type`,
+  ).all();
+  return (result.results || []).map((row) => ({
+    periodType: row.period_type,
+    periodStartUtc: row.period_start_utc,
+    periodEndUtc: row.period_end_utc,
+    generatedAt: row.generated_at,
+    model: row.model,
+    title: row.title,
+    summary: row.summary,
+    bodyMd: row.body_md,
+    metrics: safeJsonParse(row.metrics_json),
+  }));
+}
+
+function safeJsonParse(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
