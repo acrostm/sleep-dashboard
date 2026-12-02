@@ -15,7 +15,7 @@ function freshnessLabel(sync, now) {
   return rest ? `数据约 ${hours} 小时 ${rest} 分钟前` : `数据约 ${hours} 小时前`;
 }
 
-export function inferSleepStatus({ now = new Date(), sessions = [], sync = null, ownerTimeZone = "UTC" }) {
+export function inferSleepStatus({ now = new Date(), sessions = [], sync = null, ownerTimeZone = "UTC", event = null }) {
   const sorted = [...sessions].sort((a, b) => a.endUtc - b.endUtc);
   const latest = sorted.at(-1);
   const base = {
@@ -52,6 +52,38 @@ export function inferSleepStatus({ now = new Date(), sessions = [], sync = null,
   const windowReason = window
     ? `习惯睡眠窗口约 ${formatClockMinutes(window.start)}–${formatClockMinutes(window.end)}（${ownerTimeZone}）`
     : "历史样本不足，暂无习惯睡眠窗口";
+
+  if (event) {
+    const eventAgeHours = (now.getTime() / 1000 - event.occurredAt) / 3600;
+    const sleepEvents = ["bedtime_start", "sleep_focus_on", "winding_down"];
+    const wakeEvents = ["wake_up", "sleep_focus_off"];
+    if (sleepEvents.includes(event.eventType) && eventAgeHours >= 0 && eventAgeHours <= 14 && latestEnd.getTime() / 1000 <= event.occurredAt) {
+      return {
+        ...base,
+        state: "likely_asleep",
+        label: eventAgeHours < 0.5 ? "准备入睡" : "可能正在睡",
+        confidence: eventAgeHours < 0.5 ? 0.78 : 0.88,
+        reasons: [
+          `快捷指令事件 ${event.eventType} 于约 ${Math.max(1, Math.round(eventAgeHours * 60))} 分钟前触发`,
+          "睡眠阶段明细待下一次健康数据同步补齐",
+          base.freshness,
+        ],
+      };
+    }
+    if (wakeEvents.includes(event.eventType) && eventAgeHours >= 0 && eventAgeHours <= 14) {
+      const justWoke = eventAgeHours <= 0.75;
+      return {
+        ...base,
+        state: justWoke ? "just_woke" : "awake",
+        label: justWoke ? "刚醒" : "清醒",
+        confidence: 0.92,
+        reasons: [
+          `快捷指令事件 ${event.eventType} 于约 ${Math.max(1, Math.round(eventAgeHours * 60))} 分钟前触发`,
+          base.freshness,
+        ],
+      };
+    }
+  }
 
   if (latestStart <= now && latestEnd >= now) {
     return {

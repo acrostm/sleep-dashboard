@@ -2,6 +2,7 @@ import { ensureAnalyses } from "./analysis.js";
 import {
   ensureSchema,
   getLatestAnalyses,
+  getLatestSleepEvent,
   getLatestSync,
   getSessions,
   getSettings,
@@ -107,6 +108,49 @@ async function hasIngestAuth(request, env) {
   const header = request.headers.get("Authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   return secretsEqual(token, env.INGEST_TOKEN);
+}
+
+async function hasEventAuth(request, env) {
+  const header = request.headers.get("Authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (env.EVENT_TOKEN && (await secretsEqual(token, env.EVENT_TOKEN))) return true;
+  return secretsEqual(token, env.INGEST_TOKEN);
+}
+
+const EVENT_TYPES = new Set([
+  "bedtime_start",
+  "winding_down",
+  "sleep_focus_on",
+  "sleep_focus_off",
+  "wake_up",
+  "charging_on",
+  "charging_off",
+  "test_ping",
+]);
+
+async function handleEventIngest(request, env) {
+  if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
+  const body = await request.json().catch(() => null);
+  const eventType = String(body?.event || body?.eventType || "");
+  if (!EVENT_TYPES.has(eventType)) return json({ error: "Unknown event type" }, 400);
+  const now = Math.floor(Date.now() / 1000);
+  const occurredAt = unixSeconds(body.occurredAt) || now;
+  await env.DB.prepare(
+    "INSERT INTO sleep_events(event_type, occurred_at, received_at, source, raw_json) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(eventType, occurredAt, now, body.source ? String(body.source).slice(0, 80) : "shortcuts", JSON.stringify(body).slice(0, 2000))
+    .run();
+  return json({ ok: true, event: eventType, occurredAt });
+}
+
+async function handleEventSetup(request, env) {
+  if (!(await isLoggedIn(request, env))) return json({ error: "Unauthorized" }, 401);
+  const url = new URL(request.url);
+  return json({
+    endpoint: `${url.origin}/api/ingest/event`,
+    authorization: `Bearer ${env.EVENT_TOKEN || env.INGEST_TOKEN || ""}`,
+    events: [...EVENT_TYPES],
+  });
 }
 
 async function checkLoginRateLimit(request, env) {
@@ -293,12 +337,13 @@ async function handleDashboard(request, env) {
   const now = new Date();
   const sinceUtc = Math.floor(now.getTime() / 1000) - days * 24 * 60 * 60;
   const statusSinceUtc = Math.floor(now.getTime() / 1000) - 45 * 24 * 60 * 60;
-  const [sessions, statusSessions, sync, analyses, settings] = await Promise.all([
+  const [sessions, statusSessions, sync, analyses, settings, latestEvent] = await Promise.all([
     getSessions(env, { sinceUtc, limit: 2000 }),
     getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
     getLatestSync(env),
     getLatestAnalyses(env),
     getSettings(env),
+    getLatestSleepEvent(env),
   ]);
 
   return json({
@@ -317,6 +362,7 @@ async function handleDashboard(request, env) {
       sessions: statusSessions,
       sync,
       ownerTimeZone: settings.ownerTimeZone,
+      event: latestEvent,
     }),
   });
 }
@@ -333,6 +379,7 @@ export default {
             dashboardPassword: Boolean(env.DASHBOARD_PASSWORD),
             cloudflareAccess: Boolean(env.ACCESS_ALLOWED_EMAIL),
             ingestToken: Boolean(env.INGEST_TOKEN),
+            eventToken: Boolean(env.EVENT_TOKEN),
             sessionSecret: Boolean(env.SESSION_SECRET),
             database: Boolean(env.DB),
             ai: Boolean(env.AI),
@@ -359,6 +406,12 @@ export default {
         }
         if (url.pathname === "/api/ingest/sleep" && request.method === "POST") {
           return handleIngest(request, env, ctx);
+        }
+        if (url.pathname === "/api/ingest/event" && request.method === "POST") {
+          return handleEventIngest(request, env);
+        }
+        if (url.pathname === "/api/event-setup" && request.method === "GET") {
+          return handleEventSetup(request, env);
         }
         if (url.pathname === "/api/analyses/regenerate" && request.method === "POST") {
           if (!(await isLoggedIn(request, env)) && !(await hasIngestAuth(request, env))) {

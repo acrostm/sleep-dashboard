@@ -502,3 +502,13 @@ npm run deploy
 - AI 模型：`@cf/meta/llama-3.1-8b-instruct-fast`。原计划的 GLM 模型会先输出 reasoning 且容易耗尽 token 导致正文为空，已切换。分析生成每次最多处理一个周期，优先补齐缺失周期，避免单次请求超时。
 - 数据同步：Muse 定时任务 `sleep-dashboard-sync` 每 30 分钟同步最近 90 天 Apple Health 睡眠数据，成功静默。
 - GitHub：私有仓库 `acrostm/sleep-dashboard` 已创建，代码已推送到 `main`（Muse GitHub App 无建仓与 workflow 文件权限，仓库由所有者创建，`.github/workflows/deploy.yml` 需经所有者浏览器或手动添加）。配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` 两个 Secrets 后，push 到 `main` 即自动部署。
+
+## 19. 快捷指令事件推送（2026-12-02）
+
+- 目的：Apple Health 睡眠明细同步有延迟（iPhone 离线即停滞），用 iOS 快捷指令自动化在就寝/起床事件发生时立刻推送状态信号，看板状态卡近实时更新；阶段明细仍由 30 分钟健康数据同步补齐。
+- 接口：`POST /api/ingest/event`，Bearer 鉴权（独立 `EVENT_TOKEN`，与同步 `INGEST_TOKEN` 分开，可单独轮换）。请求体 `{"event":"bedtime_start"}` / `{"event":"wake_up"}`，另支持 `winding_down`、`sleep_focus_on/off`、`charging_on/off`、`test_ping`（测试用，不参与状态推测）。
+- 存储：D1 `sleep_events` 表（migration `0002_sleep_events.sql`，Worker `ensureSchema` 也会建表）。
+- 状态推测：最近事件为就寝类且 14 小时内、且其后无已结束的睡眠 session → 「准备入睡/可能正在睡」（置信度 0.78/0.88）；起床类事件 45 分钟内 → 「刚醒」，14 小时内 → 「清醒」（0.92）。事件信号优先于习惯窗口推测。
+- 设置信息：看板页脚「快捷指令事件推送设置」按钮，登录后经 `GET /api/event-setup` 显示接口地址与 Authorization 值；Token 不进聊天与 Git。
+- Access：`/api/ingest/event` 需单独 Bypass 应用（写入仍需 Bearer Token）。
+- iPhone 侧：快捷指令 → 自动化 → 睡眠（就寝开始 / 起床）触发，动作「获取 URL 内容」POST 到上述接口，关掉「运行前询问」。

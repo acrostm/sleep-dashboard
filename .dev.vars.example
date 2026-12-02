@@ -1,3 +1,4 @@
 DASHBOARD_PASSWORD=change-me-to-a-strong-password
 INGEST_TOKEN=change-me-to-a-long-random-token
 SESSION_SECRET=change-me-to-another-long-random-secret
+EVENT_TOKEN=replace-with-long-random-token

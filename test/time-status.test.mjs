@@ -50,3 +50,22 @@ test("aggressively infers likely asleep inside habitual window", () => {
   assert.equal(status.state, "likely_asleep");
   assert.ok(status.confidence >= 0.7);
 });
+
+test("shortcut bedtime event overrides stale sync inference", () => {
+  const now = new Date("2026-12-02T20:00:00.000Z");
+  const status = inferSleepStatus({
+    now,
+    ownerTimeZone: "America/Vancouver",
+    sessions: [
+      {
+        startUtc: Math.floor(Date.parse("2026-12-02T03:00:00.000Z") / 1000),
+        endUtc: Math.floor(Date.parse("2026-12-02T10:00:00.000Z") / 1000),
+        asleepSec: 6 * 3600,
+      },
+    ],
+    sync: { finishedAt: Math.floor(now.getTime() / 1000) - 5 * 3600 },
+    event: { eventType: "bedtime_start", occurredAt: Math.floor(now.getTime() / 1000) - 2 * 3600 },
+  });
+  assert.equal(status.state, "likely_asleep");
+  assert.ok(status.confidence >= 0.85);
+});

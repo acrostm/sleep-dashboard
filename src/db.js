@@ -51,6 +51,15 @@ const SCHEMA_STATEMENTS = [
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS sleep_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    occurred_at INTEGER NOT NULL,
+    received_at INTEGER NOT NULL,
+    source TEXT,
+    raw_json TEXT
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_sleep_events_occurred_at ON sleep_events(occurred_at DESC)",
   `CREATE TABLE IF NOT EXISTS auth_attempts (
     ip_hash TEXT PRIMARY KEY,
     window_start INTEGER NOT NULL,
@@ -121,6 +130,19 @@ export async function setSetting(env, key, value) {
   )
     .bind(key, String(value), Math.floor(Date.now() / 1000))
     .run();
+}
+
+export async function getLatestSleepEvent(env) {
+  const row = await env.DB.prepare(
+    "SELECT * FROM sleep_events WHERE event_type != 'test_ping' ORDER BY occurred_at DESC LIMIT 1",
+  ).first();
+  if (!row) return null;
+  return {
+    eventType: row.event_type,
+    occurredAt: row.occurred_at,
+    receivedAt: row.received_at,
+    source: row.source,
+  };
 }
 
 export async function getLatestSync(env) {

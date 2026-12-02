@@ -371,6 +371,14 @@ $("#login-form").addEventListener("submit", async (event) => {
 });
 
 $("#refresh-button").addEventListener("click", () => loadDashboard().catch(showError));
+$("#event-setup-button").addEventListener("click", async () => {
+  const box = $("#event-setup");
+  const response = await fetch("/api/event-setup");
+  if (!response.ok) { box.hidden = false; box.textContent = "获取失败，请先登录。"; return; }
+  const setup = await response.json();
+  box.hidden = false;
+  box.textContent = `POST ${setup.endpoint}\nAuthorization: ${setup.authorization}\nContent-Type: application/json\n\n就寝时请求体: {"event":"bedtime_start"}\n起床时请求体: {"event":"wake_up"}`;
+});
 $("#logout-button").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST" });
   location.reload();

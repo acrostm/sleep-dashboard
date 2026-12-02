@@ -73,7 +73,7 @@ function collectAssets(directory, base = "") {
 
 async function main() {
   const env = loadEnv(envFile);
-  for (const key of ["DASHBOARD_PASSWORD", "INGEST_TOKEN", "SESSION_SECRET"]) {
+  for (const key of ["DASHBOARD_PASSWORD", "INGEST_TOKEN", "SESSION_SECRET", "EVENT_TOKEN"]) {
     if (!env[key]) throw new Error(`Missing ${key} in ${envFile}`);
   }
 
@@ -102,6 +102,7 @@ async function main() {
     secrets: {
       DASHBOARD_PASSWORD: env.DASHBOARD_PASSWORD,
       INGEST_TOKEN: env.INGEST_TOKEN,
+      EVENT_TOKEN: env.EVENT_TOKEN,
       SESSION_SECRET: env.SESSION_SECRET,
       ...(env.ACCESS_ALLOWED_EMAIL
         ? { ACCESS_ALLOWED_EMAIL: env.ACCESS_ALLOWED_EMAIL }
