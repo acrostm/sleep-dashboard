@@ -512,3 +512,12 @@ npm run deploy
 - 设置信息：看板页脚「快捷指令事件推送设置」按钮，登录后经 `GET /api/event-setup` 显示接口地址与 Authorization 值；Token 不进聊天与 Git。
 - Access：`/api/ingest/event` 需单独 Bypass 应用（写入仍需 Bearer Token）。
 - iPhone 侧：快捷指令 → 自动化 → 睡眠（就寝开始 / 起床）触发，动作「获取 URL 内容」POST 到上述接口，关掉「运行前询问」。
+
+## 20. 快捷指令 Health 数据同步（2026-12-02）
+
+- 所有者澄清：快捷指令的用途是触发时把最新 Apple Health 睡眠数据同步到看板，而不是只发就寝/起床事件。第 19 节事件接口保留为可选补充。
+- 接口：`POST /api/ingest/shortcut`，Bearer 鉴权复用 `EVENT_TOKEN`。请求体 JSON `{"sleep":"<开始ISO>|<结束ISO>|<阶段>\n..."}`（也接受纯文本行）。阶段支持 Core/Deep/REM/Awake/In Bed/Asleep 及中文别名。
+- 服务端（`src/shortcut.js`）解析样本，按 30 分钟间隔聚合为 session，计算各阶段秒数、实睡、效率、醒来次数；写入时先删除与新 session 时间重叠的旧记录，避免与 Muse 健康同步的同一晚数据重复计数（两个入口共用此去重逻辑）。
+- 同步记录写入 `sync_runs`（message=`shortcuts health sync`，source_latest_at=接收时刻），看板新鲜度随之更新。
+- Access：`/api/ingest/shortcut` 需单独 Bypass 应用（写入仍需 Bearer Token）。
+- iPhone 侧快捷指令：查找健康样本（类型=睡眠分析，开始日期在最近 2 天，按开始日期排序）→ 逐项重复，文本「开始日期|结束日期|值」（日期格式 ISO 8601）→ 合并文本（换行）→ 获取 URL 内容 POST 到接口，JSON 字段 `sleep` 为合并文本，请求头带 Authorization。自动化触发器按所有者习惯选（如打开某 App、充电、定时、专注模式关闭），关「运行前询问」。注意：读取健康数据要求设备已解锁，锁屏触发可能失败。

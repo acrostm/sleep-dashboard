@@ -8,6 +8,7 @@ import {
   getSettings,
   setSetting,
 } from "./db.js";
+import { aggregateShortcutSessions, parseShortcutSleep } from "./shortcut.js";
 import { inferSleepStatus } from "./status.js";
 import { isValidTimeZone } from "./time.js";
 
@@ -148,6 +149,7 @@ async function handleEventSetup(request, env) {
   const url = new URL(request.url);
   return json({
     endpoint: `${url.origin}/api/ingest/event`,
+    shortcutEndpoint: `${url.origin}/api/ingest/shortcut`,
     authorization: `Bearer ${env.EVENT_TOKEN || env.INGEST_TOKEN || ""}`,
     events: [...EVENT_TYPES],
   });
@@ -255,7 +257,50 @@ async function handleIngest(request, env, ctx) {
 
   const now = Math.floor(Date.now() / 1000);
   const sessions = body.sessions.map(validateSession).filter(Boolean);
-  const statements = sessions.map((session) =>
+  await insertSessions(env, sessions, now);
+  if (isValidTimeZone(body.ownerTimeZone)) {
+    await setSetting(env, "owner_timezone", body.ownerTimeZone);
+  }
+  const dataLatestAt = sessions.length ? Math.max(...sessions.map((session) => session.endUtc)) : null;
+  const sourceLatestAt = unixSeconds(body.sourceLatestAt) || dataLatestAt;
+  await recordSyncRun(env, {
+    startedAt: unixSeconds(body.startedAt) || now,
+    finishedAt: now,
+    recordCount: sessions.length,
+    coverageComplete: body.coverageComplete,
+    dataLatestAt,
+    sourceLatestAt,
+    message: body.message ? String(body.message).slice(0, 500) : null,
+  });
+  ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
+  return json({ ok: true, accepted: sessions.length, rejected: body.sessions.length - sessions.length });
+}
+
+async function recordSyncRun(env, run) {
+  await env.DB.prepare(
+    `INSERT INTO sync_runs(
+       started_at, finished_at, status, record_count, coverage_complete,
+       data_latest_at, source_latest_at, message
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      run.startedAt,
+      run.finishedAt,
+      "success",
+      run.recordCount,
+      run.coverageComplete === undefined || run.coverageComplete === null ? null : run.coverageComplete ? 1 : 0,
+      run.dataLatestAt,
+      run.sourceLatestAt,
+      run.message,
+    )
+    .run();
+}
+
+async function insertSessions(env, sessions, now) {
+  const statements = sessions.flatMap((session) => [
+    env.DB.prepare(
+      "DELETE FROM sleep_sessions WHERE start_utc < ? AND end_utc > ?",
+    ).bind(session.endUtc, session.startUtc),
     env.DB.prepare(
       `INSERT INTO sleep_sessions(
          id, start_utc, end_utc, source_timezone, asleep_sec, in_bed_sec,
@@ -296,38 +341,37 @@ async function handleIngest(request, env, ctx) {
       session.rawJson,
       now,
     ),
-  );
+  ]);
 
-  for (let index = 0; index < statements.length; index += 100) {
-    await env.DB.batch(statements.slice(index, index + 100));
+  for (let index = 0; index < statements.length; index += 50) {
+    await env.DB.batch(statements.slice(index, index + 50));
   }
+}
 
-  if (isValidTimeZone(body.ownerTimeZone)) {
-    await setSetting(env, "owner_timezone", body.ownerTimeZone);
-  }
-
-  const dataLatestAt = sessions.length ? Math.max(...sessions.map((session) => session.endUtc)) : null;
-  const sourceLatestAt = unixSeconds(body.sourceLatestAt) || dataLatestAt;
-  await env.DB.prepare(
-    `INSERT INTO sync_runs(
-       started_at, finished_at, status, record_count, coverage_complete,
-       data_latest_at, source_latest_at, message
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      unixSeconds(body.startedAt) || now,
-      now,
-      "success",
-      sessions.length,
-      body.coverageComplete === undefined ? null : body.coverageComplete ? 1 : 0,
-      dataLatestAt,
-      sourceLatestAt,
-      body.message ? String(body.message).slice(0, 500) : null,
-    )
-    .run();
-
+async function handleShortcutIngest(request, env, ctx) {
+  if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
+  const raw = await request.text();
+  let sleepText = raw;
+  try {
+    const body = JSON.parse(raw);
+    sleepText = body.sleep || body.samplesText || "";
+  } catch {}
+  const samples = parseShortcutSleep(sleepText);
+  const sessions = aggregateShortcutSessions(samples);
+  if (!sessions.length) return json({ error: "No valid sleep samples" }, 400);
+  const now = Math.floor(Date.now() / 1000);
+  await insertSessions(env, sessions, now);
+  await recordSyncRun(env, {
+    startedAt: now,
+    finishedAt: now,
+    recordCount: sessions.length,
+    coverageComplete: null,
+    dataLatestAt: Math.max(...sessions.map((session) => session.endUtc)),
+    sourceLatestAt: now,
+    message: "shortcuts health sync",
+  });
   ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
-  return json({ ok: true, accepted: sessions.length, rejected: body.sessions.length - sessions.length });
+  return json({ ok: true, samples: samples.length, sessions: sessions.length });
 }
 
 async function handleDashboard(request, env) {
@@ -406,6 +450,9 @@ export default {
         }
         if (url.pathname === "/api/ingest/sleep" && request.method === "POST") {
           return handleIngest(request, env, ctx);
+        }
+        if (url.pathname === "/api/ingest/shortcut" && request.method === "POST") {
+          return handleShortcutIngest(request, env, ctx);
         }
         if (url.pathname === "/api/ingest/event" && request.method === "POST") {
           return handleEventIngest(request, env);

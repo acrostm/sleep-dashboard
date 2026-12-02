@@ -377,7 +377,7 @@ $("#event-setup-button").addEventListener("click", async () => {
   if (!response.ok) { box.hidden = false; box.textContent = "获取失败，请先登录。"; return; }
   const setup = await response.json();
   box.hidden = false;
-  box.textContent = `POST ${setup.endpoint}\nAuthorization: ${setup.authorization}\nContent-Type: application/json\n\n就寝时请求体: {"event":"bedtime_start"}\n起床时请求体: {"event":"wake_up"}`;
+  box.textContent = `Health 同步接口（快捷指令用这个）\nPOST ${setup.shortcutEndpoint}\nAuthorization: ${setup.authorization}\nContent-Type: application/json\n请求体 JSON 字段 sleep = 每行「开始|结束|阶段」的合并文本\n\n事件接口（可选）\nPOST ${setup.endpoint}\n{"event":"bedtime_start"} / {"event":"wake_up"}`;
 });
 $("#logout-button").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST" });

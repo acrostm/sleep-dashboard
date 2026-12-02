@@ -69,3 +69,19 @@ test("shortcut bedtime event overrides stale sync inference", () => {
   assert.equal(status.state, "likely_asleep");
   assert.ok(status.confidence >= 0.85);
 });
+
+test("parses and aggregates shortcut sleep samples", async () => {
+  const { parseShortcutSleep, aggregateShortcutSessions } = await import("../src/shortcut.js");
+  const text = [
+    "2026-12-01T23:00:00-08:00 | 2026-12-02T01:00:00-08:00 | Core",
+    "2026-12-02T01:00:00-08:00 | 2026-12-02T02:00:00-08:00 | Deep",
+    "2026-12-02T02:00:00-08:00 | 2026-12-02T02:10:00-08:00 | Awake",
+    "2026-12-02T02:10:00-08:00 | 2026-12-02T03:10:00-08:00 | REM",
+    "bad line",
+  ].join("\n");
+  const sessions = aggregateShortcutSessions(parseShortcutSleep(text));
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].asleepSec, 4 * 3600);
+  assert.equal(sessions[0].awakeSec, 600);
+  assert.equal(sessions[0].awakenings, 1);
+});
