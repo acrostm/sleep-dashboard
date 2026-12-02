@@ -521,3 +521,4 @@ npm run deploy
 - 同步记录写入 `sync_runs`（message=`shortcuts health sync`，source_latest_at=接收时刻），看板新鲜度随之更新。
 - Access：`/api/ingest/shortcut` 需单独 Bypass 应用（写入仍需 Bearer Token）。
 - iPhone 侧快捷指令：查找健康样本（类型=睡眠分析，开始日期在最近 2 天，按开始日期排序）→ 逐项重复，文本「开始日期|结束日期|值」（日期格式 ISO 8601）→ 合并文本（换行）→ 获取 URL 内容 POST 到接口，JSON 字段 `sleep` 为合并文本，请求头带 Authorization。自动化触发器按所有者习惯选（如打开某 App、充电、定时、专注模式关闭），关「运行前询问」。注意：读取健康数据要求设备已解锁，锁屏触发可能失败。
+- 2026-12-02 所有者决定停用 Muse 每 30 分钟定时同步 cron `sleep-dashboard-sync`（定义保留、enabled=false，可随时恢复）；此后数据更新依赖快捷指令触发，历史 90 天数据已在 D1 中。
