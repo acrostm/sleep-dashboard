@@ -341,13 +341,13 @@ async function handleShortcutIngest(request, env, ctx) {
   if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
   const raw = await request.text();
   let sleepText = raw;
-  let healthPayload = null;
+  let parsedBody = null;
   let bodyOwnerTimeZone = null;
   try {
     const body = JSON.parse(raw);
     if (body && typeof body === "object") {
+      parsedBody = body;
       sleepText = body.sleep ?? body.samplesText ?? "";
-      healthPayload = body.health ?? body.healthSamples ?? body.metrics ?? null;
       if (isValidTimeZone(body.ownerTimeZone)) bodyOwnerTimeZone = body.ownerTimeZone;
     }
   } catch {}
@@ -360,8 +360,8 @@ async function handleShortcutIngest(request, env, ctx) {
 
   const now = Math.floor(Date.now() / 1000);
   let healthUpserted = 0;
-  if (healthPayload) {
-    const healthSamples = parseHealthIngest(healthPayload, { fallbackTimeZone: ownerTimeZone });
+  if (parsedBody) {
+    const healthSamples = parseHealthIngest(parsedBody, { fallbackTimeZone: ownerTimeZone });
     if (healthSamples.length) {
       healthUpserted = await upsertHealthSamples(env, healthSamples, now);
     }

@@ -90,6 +90,28 @@ function parseTimestampUtc(value, fallbackTimeZone = "UTC") {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
 
+const POSITIVE_VITALS = new Set([
+  "heart_rate",
+  "resting_heart_rate",
+  "hrv",
+  "respiratory_rate",
+  "blood_oxygen",
+  "wrist_temperature",
+  "body_temperature",
+]);
+
+const RESERVED_PAYLOAD_KEYS = new Set([
+  "sleep",
+  "samplestext",
+  "ownertimezone",
+  "health",
+  "healthsamples",
+  "metrics",
+  "samples",
+  "items",
+  "text",
+]);
+
 function normalizeSample(item, fallbackTimeZone) {
   if (!item || typeof item !== "object") return null;
   const metricType = normalizeMetricType(item.metricType ?? item.type ?? item.metric ?? item.name);
@@ -102,6 +124,7 @@ function normalizeSample(item, fallbackTimeZone) {
   const value = Number(item.value ?? item.val ?? item.quantity);
 
   if (!startUtc || !endUtc || endUtc < startUtc || !Number.isFinite(value)) return null;
+  if (POSITIVE_VITALS.has(metricType) && value <= 0) return null;
 
   return {
     id: `${metricType}:${startUtc}:${endUtc}`,
@@ -124,11 +147,30 @@ export function parseHealthIngest(payload, { fallbackTimeZone = "UTC" } = {}) {
     if (norm) dedup.set(norm.id, norm);
   };
 
-  const parseLines = (text) => {
+  const parseLines = (text, defaultMetricType = null) => {
     for (const rawLine of String(text || "").split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
       const parts = line.split("|").map((p) => p.trim());
+      if (defaultMetricType) {
+        // Supports both `start|end|value|unit?` and `type|start|end|value|unit?`
+        const firstIsKnownMetric = parts.length >= 4 && normalizeMetricType(parts[0]) && Number.isNaN(Date.parse(parts[0]));
+        if (!firstIsKnownMetric) {
+          if (parts.length === 2) {
+            pushItem({ type: defaultMetricType, start: parts[0], end: parts[0], value: parts[1] });
+          } else if (parts.length >= 3) {
+            pushItem({
+              type: defaultMetricType,
+              start: parts[0],
+              end: parts[1] || parts[0],
+              value: parts[2],
+              unit: parts[3] || null,
+              source: parts[4] || "shortcuts",
+            });
+          }
+          continue;
+        }
+      }
       if (parts.length === 3) {
         // type|timestamp|value
         pushItem({ type: parts[0], start: parts[1], end: parts[1], value: parts[2] });
@@ -170,6 +212,19 @@ export function parseHealthIngest(payload, { fallbackTimeZone = "UTC" } = {}) {
     const text = payload.text ?? payload.health ?? payload.samplesText;
     if (typeof text === "string") {
       parseLines(text);
+    }
+    // Also support top-level per-metric fields like { heart_rate: "start|end|val|bpm", steps: "..." }
+    for (const [key, val] of Object.entries(payload)) {
+      if (RESERVED_PAYLOAD_KEYS.has(key.toLowerCase())) continue;
+      const metricType = normalizeMetricType(key);
+      if (!metricType) continue;
+      if (typeof val === "string") {
+        parseLines(val, metricType);
+      } else if (Array.isArray(val)) {
+        for (const item of val) {
+          if (item && typeof item === "object") pushItem({ type: metricType, ...item });
+        }
+      }
     }
   }
 
