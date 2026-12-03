@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { rowToSession } from "../src/db.js";
+import { insertSessions } from "../src/index.js";
+import { aggregateShortcutSessions, parseShortcutSleep } from "../src/shortcut.js";
 import { inferSleepStatus } from "../src/status.js";
 import { parseLocalDateTime, sleepDateKeyForInstant } from "../src/time.js";
 
@@ -70,8 +73,35 @@ test("shortcut bedtime event overrides stale sync inference", () => {
   assert.ok(status.confidence >= 0.85);
 });
 
-test("parses and aggregates shortcut sleep samples", async () => {
-  const { parseShortcutSleep, aggregateShortcutSessions } = await import("../src/shortcut.js");
+test("shortcut bedtime event still works with empty sessions", () => {
+  const now = new Date("2026-12-02T09:00:00.000Z");
+  const status = inferSleepStatus({
+    now,
+    ownerTimeZone: "America/Vancouver",
+    sessions: [],
+    event: { eventType: "bedtime_start", occurredAt: Math.floor(now.getTime() / 1000) - 1800 },
+  });
+  assert.equal(status.state, "likely_asleep");
+});
+
+test("earlier wake_up event does not override a newer nap session", () => {
+  const now = new Date("2026-12-02T22:15:00.000Z"); // 14:15 Vancouver
+  const status = inferSleepStatus({
+    now,
+    ownerTimeZone: "America/Vancouver",
+    sessions: [
+      {
+        startUtc: Math.floor(Date.parse("2026-12-02T21:45:00.000Z") / 1000),
+        endUtc: Math.floor(Date.parse("2026-12-02T22:30:00.000Z") / 1000),
+        asleepSec: 2700,
+      },
+    ],
+    event: { eventType: "wake_up", occurredAt: Math.floor(Date.parse("2026-12-02T15:30:00.000Z") / 1000) },
+  });
+  assert.equal(status.state, "asleep");
+});
+
+test("parses and aggregates shortcut sleep samples", () => {
   const text = [
     "2026-12-01T23:00:00-08:00 | 2026-12-02T01:00:00-08:00 | Core",
     "2026-12-02T01:00:00-08:00 | 2026-12-02T02:00:00-08:00 | Deep",
@@ -84,4 +114,204 @@ test("parses and aggregates shortcut sleep samples", async () => {
   assert.equal(sessions[0].asleepSec, 4 * 3600);
   assert.equal(sessions[0].awakeSec, 600);
   assert.equal(sessions[0].awakenings, 1);
+  assert.equal(sessions[0].efficiency, 96);
+});
+
+test("deduplicates overlapping multi-source samples and isolates In Bed bounds", () => {
+  const text = [
+    // Apple Watch detailed stages
+    "2026-12-01T23:00:00-08:00 | 2026-12-02T01:00:00-08:00 | Core",
+    "2026-12-02T01:00:00-08:00 | 2026-12-02T02:00:00-08:00 | Deep",
+    "2026-12-02T02:00:00-08:00 | 2026-12-02T02:10:00-08:00 | Awake",
+    "2026-12-02T02:10:00-08:00 | 2026-12-02T03:10:00-08:00 | REM",
+    // Duplicate line
+    "2026-12-02T01:00:00-08:00 | 2026-12-02T02:00:00-08:00 | Deep",
+    // Coarse iPhone / 3rd-party Asleep overlapping the entire night
+    "2026-12-01T23:00:00-08:00 | 2026-12-02T03:10:00-08:00 | Asleep",
+    // Two overlapping In Bed records starting 30 min earlier
+    "2026-12-01T22:30:00-08:00 | 2026-12-02T03:20:00-08:00 | In Bed",
+    "2026-12-01T22:45:00-08:00 | 2026-12-02T03:20:00-08:00 | In Bed",
+  ].join("\n");
+  const sessions = aggregateShortcutSessions(parseShortcutSleep(text));
+  assert.equal(sessions.length, 1);
+  const s = sessions[0];
+  // Start/end remain anchored to actual asleep span, not In Bed
+  assert.equal(s.startUtc, Math.floor(Date.parse("2026-12-01T23:00:00-08:00") / 1000));
+  assert.equal(s.endUtc, Math.floor(Date.parse("2026-12-02T03:10:00-08:00") / 1000));
+  assert.equal(s.asleepSec, 4 * 3600);
+  assert.equal(s.unspecifiedSec, 0);
+  assert.equal(s.awakeSec, 600);
+  assert.equal(s.inBedSec, 17400); // 4h 50m union, not doubled
+  assert.equal(s.efficiency, 82.8);
+});
+
+test("uses fallbackTimeZone when shortcut timestamp omits offset", () => {
+  const vancouver = parseShortcutSleep("2026-12-02 00:00:00 | 2026-12-02 07:30:00 | Core", {
+    fallbackTimeZone: "America/Vancouver",
+  });
+  assert.equal(vancouver.length, 1);
+  assert.equal(
+    vancouver[0].startUtc,
+    Math.floor(parseLocalDateTime("2026-12-02 00:00:00", "America/Vancouver").getTime() / 1000),
+  );
+  assert.notEqual(vancouver[0].startUtc, Math.floor(Date.parse("2026-12-02T00:00:00.000Z") / 1000));
+
+  const shanghai = parseShortcutSleep("2026-12-02 08:00:00 | 2026-12-02 15:30:00 | Core", {
+    fallbackTimeZone: "Asia/Shanghai",
+  });
+  assert.equal(shanghai.length, 1);
+  assert.equal(shanghai[0].startUtc, Math.floor(Date.parse("2026-12-02T00:00:00.000Z") / 1000));
+});
+
+test("rowToSession normalizes legacy shortcut efficiency <= 1 to percentage", () => {
+  const row = rowToSession({
+    id: "shortcut-100-200",
+    start_utc: 100,
+    end_utc: 200,
+    asleep_sec: 95,
+    in_bed_sec: 100,
+    core_sec: 95,
+    deep_sec: 0,
+    rem_sec: 0,
+    awake_sec: 0,
+    unspecified_sec: 0,
+    efficiency: 0.95,
+    quality_score: null,
+    awakenings: 0,
+    updated_at: 200,
+  });
+  assert.equal(row.efficiency, 95);
+});
+
+test("insertSessions with preserveWider protects full night from truncated shortcut tail and preserves metadata", async () => {
+  const rows = [
+    {
+      id: "healthkit-full-night",
+      start_utc: 10000,
+      end_utc: 38800, // 8 hours
+      source_timezone: "America/Vancouver",
+      asleep_sec: 27000,
+      in_bed_sec: 28800,
+      core_sec: 15000,
+      deep_sec: 6000,
+      rem_sec: 6000,
+      awake_sec: 1800,
+      unspecified_sec: 0,
+      efficiency: 93.8,
+      quality_score: 86,
+      awakenings: 2,
+      raw_json: "{}",
+      updated_at: 39000,
+    },
+  ];
+
+  const mockDb = {
+    prepare(sql) {
+      return {
+        args: [],
+        bind(...args) {
+          this.args = args;
+          return this;
+        },
+        async all() {
+          if (sql.includes("SELECT id, start_utc")) {
+            const [endUtc, startUtc] = this.args;
+            return { results: rows.filter((r) => r.start_utc < endUtc && r.end_utc > startUtc) };
+          }
+          return { results: [] };
+        },
+        runSync() {
+          if (sql.startsWith("DELETE FROM sleep_sessions")) {
+            const [endUtc, startUtc] = this.args;
+            for (let i = rows.length - 1; i >= 0; i -= 1) {
+              if (rows[i].start_utc < endUtc && rows[i].end_utc > startUtc) rows.splice(i, 1);
+            }
+          } else if (sql.startsWith("INSERT INTO sleep_sessions")) {
+            const a = this.args;
+            rows.push({
+              id: a[0],
+              start_utc: a[1],
+              end_utc: a[2],
+              source_timezone: a[3],
+              asleep_sec: a[4],
+              in_bed_sec: a[5],
+              core_sec: a[6],
+              deep_sec: a[7],
+              rem_sec: a[8],
+              awake_sec: a[9],
+              unspecified_sec: a[10],
+              efficiency: a[11],
+              quality_score: a[12],
+              awakenings: a[13],
+              raw_json: a[14],
+              updated_at: a[15],
+            });
+          }
+        },
+      };
+    },
+    async batch(stmts) {
+      for (const s of stmts) s.runSync();
+    },
+  };
+
+  // Truncated tail (starts 1800s later) should be skipped
+  const truncatedRes = await insertSessions(
+    { DB: mockDb },
+    [
+      {
+        id: "shortcut-11800-38800",
+        startUtc: 11800,
+        endUtc: 38800,
+        sourceTimezone: null,
+        asleepSec: 25200,
+        inBedSec: 27000,
+        coreSec: 14000,
+        deepSec: 5600,
+        remSec: 5600,
+        awakeSec: 1800,
+        unspecifiedSec: 0,
+        efficiency: 93.3,
+        qualityScore: null,
+        awakenings: 2,
+        rawJson: "{}",
+      },
+    ],
+    40000,
+    { preserveWider: true },
+  );
+  assert.equal(truncatedRes.skipped, 1);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "healthkit-full-night");
+
+  // Full re-upload of the same night replaces cleanly and carries over qualityScore & sourceTimezone
+  const sameSpanRes = await insertSessions(
+    { DB: mockDb },
+    [
+      {
+        id: "shortcut-10000-38800",
+        startUtc: 10000,
+        endUtc: 38800,
+        sourceTimezone: null,
+        asleepSec: 27000,
+        inBedSec: 28800,
+        coreSec: 15000,
+        deepSec: 6000,
+        remSec: 6000,
+        awakeSec: 1800,
+        unspecifiedSec: 0,
+        efficiency: 93.8,
+        qualityScore: null,
+        awakenings: 2,
+        rawJson: "{}",
+      },
+    ],
+    41000,
+    { preserveWider: true },
+  );
+  assert.equal(sameSpanRes.inserted, 1);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "shortcut-10000-38800");
+  assert.equal(rows[0].quality_score, 86);
+  assert.equal(rows[0].source_timezone, "America/Vancouver");
 });

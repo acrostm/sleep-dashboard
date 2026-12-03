@@ -81,6 +81,16 @@ export function ensureSchema(env) {
 }
 
 export function rowToSession(row) {
+  let efficiency = row.efficiency;
+  if (
+    typeof row.id === "string" &&
+    row.id.startsWith("shortcut-") &&
+    Number.isFinite(efficiency) &&
+    efficiency > 0 &&
+    efficiency <= 1
+  ) {
+    efficiency = Math.round(efficiency * 1000) / 10;
+  }
   return {
     id: row.id,
     startUtc: row.start_utc,
@@ -93,7 +103,7 @@ export function rowToSession(row) {
     remSec: row.rem_sec,
     awakeSec: row.awake_sec,
     unspecifiedSec: row.unspecified_sec,
-    efficiency: row.efficiency,
+    efficiency,
     qualityScore: row.quality_score,
     awakenings: row.awakenings,
     updatedAt: row.updated_at,
@@ -134,7 +144,10 @@ export async function setSetting(env, key, value) {
 
 export async function getLatestSleepEvent(env) {
   const row = await env.DB.prepare(
-    "SELECT * FROM sleep_events WHERE event_type != 'test_ping' ORDER BY occurred_at DESC LIMIT 1",
+    `SELECT * FROM sleep_events
+     WHERE event_type IN ('bedtime_start', 'winding_down', 'sleep_focus_on', 'sleep_focus_off', 'wake_up')
+     ORDER BY occurred_at DESC
+     LIMIT 1`,
   ).first();
   if (!row) return null;
   return {

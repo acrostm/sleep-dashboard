@@ -505,20 +505,30 @@ npm run deploy
 
 ## 19. 快捷指令事件推送（2026-12-02）
 
-- 目的：Apple Health 睡眠明细同步有延迟（iPhone 离线即停滞），用 iOS 快捷指令自动化在就寝/起床事件发生时立刻推送状态信号，看板状态卡近实时更新；阶段明细仍由 30 分钟健康数据同步补齐。
-- 接口：`POST /api/ingest/event`，Bearer 鉴权（独立 `EVENT_TOKEN`，与同步 `INGEST_TOKEN` 分开，可单独轮换）。请求体 `{"event":"bedtime_start"}` / `{"event":"wake_up"}`，另支持 `winding_down`、`sleep_focus_on/off`、`charging_on/off`、`test_ping`（测试用，不参与状态推测）。
+- 目的：Apple Health 睡眠明细同步有延迟（iPhone 离线即停滞），用 iOS 快捷指令自动化在就寝/起床事件发生时立刻推送状态信号，看板状态卡近实时更新；阶段明细仍由健康数据同步补齐。
+- 接口：`POST /api/ingest/event`，Bearer 鉴权（独立 `EVENT_TOKEN`，与同步 `INGEST_TOKEN` 分开，可单独轮换）。请求体 `{"event":"bedtime_start"}` / `{"event":"wake_up"}`，另支持 `winding_down`、`sleep_focus_on/off`、`charging_on/off`、`test_ping`（测试用，不参与状态推测）。5 分钟内重复推送相同事件会自动去重。
 - 存储：D1 `sleep_events` 表（migration `0002_sleep_events.sql`，Worker `ensureSchema` 也会建表）。
-- 状态推测：最近事件为就寝类且 14 小时内、且其后无已结束的睡眠 session → 「准备入睡/可能正在睡」（置信度 0.78/0.88）；起床类事件 45 分钟内 → 「刚醒」，14 小时内 → 「清醒」（0.92）。事件信号优先于习惯窗口推测。
-- 设置信息：看板页脚「快捷指令事件推送设置」按钮，登录后经 `GET /api/event-setup` 显示接口地址与 Authorization 值；Token 不进聊天与 Git。
+- 状态推测：`getLatestSleepEvent` 仅读取就寝/起床状态类事件（忽略 `charging_on/off` 与 `test_ping`，防止充电事件掩盖入睡状态）。最近事件为就寝类且 14 小时内、且其后无已结束的睡眠 session → 「准备入睡/可能正在睡」（置信度 0.78/0.88）；起床类事件 45 分钟内 → 「刚醒」，14 小时内 → 「清醒」（0.92），但若其后已有更新的睡眠或午睡 session，则以更新的睡眠 session 为准。事件信号即使在历史 session 为空时也能生效。
+- 设置信息：看板页脚「快捷指令同步与事件推送设置」按钮，登录后经 `GET /api/event-setup` 显示接口地址与 Authorization 值（支持一键复制）；Token 不进聊天与 Git。
 - Access：`/api/ingest/event` 需单独 Bypass 应用（写入仍需 Bearer Token）。
 - iPhone 侧：快捷指令 → 自动化 → 睡眠（就寝开始 / 起床）触发，动作「获取 URL 内容」POST 到上述接口，关掉「运行前询问」。
 
 ## 20. 快捷指令 Health 数据同步（2026-12-02）
 
 - 所有者澄清：快捷指令的用途是触发时把最新 Apple Health 睡眠数据同步到看板，而不是只发就寝/起床事件。第 19 节事件接口保留为可选补充。
-- 接口：`POST /api/ingest/shortcut`，Bearer 鉴权复用 `EVENT_TOKEN`。请求体 JSON `{"sleep":"<开始ISO>|<结束ISO>|<阶段>\n..."}`（也接受纯文本行）。阶段支持 Core/Deep/REM/Awake/In Bed/Asleep 及中文别名。
-- 服务端（`src/shortcut.js`）解析样本，按 30 分钟间隔聚合为 session，计算各阶段秒数、实睡、效率、醒来次数；写入时先删除与新 session 时间重叠的旧记录，避免与 Muse 健康同步的同一晚数据重复计数（两个入口共用此去重逻辑）。
+- 接口：`POST /api/ingest/shortcut`，Bearer 鉴权复用 `EVENT_TOKEN`。请求体 JSON `{"sleep":"<开始ISO>|<结束ISO>|<阶段>\n..."}`（也接受纯文本行；无偏移的时间戳按 `ownerTimeZone` 解析）。阶段支持 Core/Deep/REM/Awake/In Bed/Asleep 及中文别名。若当次无睡眠样本或尚无实睡阶段，返回 `200` 并记录同步心跳，避免 iOS 自动化误报错。
+- 样本去重与聚合（`src/shortcut.js`）：
+  - 解析时去重完全相同的 `(startUtc, endUtc, stage)` 样本；
+  - 将 `inBed` 与实睡/清醒样本分离，按 30 分钟间隔聚合 session，避免 `In Bed` 拉伸睡眠起止边界；
+  - 同一 session 内使用扫描线按时间片合并多来源重叠样本（优先级 `awake > deep > rem > core > unspecified`），防止 Watch 分段与 iPhone/第三方 `Asleep` 重复叠加；
+  - `inBedSec` 对重叠 `In Bed` 样本取并集时长，睡眠效率 `efficiency` 统一存为 `0–100` 百分比（migration `0003_fix_shortcut_efficiency.sql` 兼容修正早期 `0–1` 历史数据）。
+- 跨次写入去重与保护（`src/index.js` `insertSessions`）：写入时先删除与新 session 时间重叠的旧记录，避免同一晚重复计数；开启 `preserveWider` 时，若库里已有明显更完整的同晚记录（避免快捷指令「最近 2 天」左侧截断覆盖完整整晚），则跳过覆写，并在同跨度更新时保留原有 `quality_score` 与 `source_timezone`。
 - 同步记录写入 `sync_runs`（message=`shortcuts health sync`，source_latest_at=接收时刻），看板新鲜度随之更新。
 - Access：`/api/ingest/shortcut` 需单独 Bypass 应用（写入仍需 Bearer Token）。
 - iPhone 侧快捷指令：查找健康样本（类型=睡眠分析，开始日期在最近 2 天，按开始日期排序）→ 逐项重复，文本「开始日期|结束日期|值」（日期格式 ISO 8601）→ 合并文本（换行）→ 获取 URL 内容 POST 到接口，JSON 字段 `sleep` 为合并文本，请求头带 Authorization。自动化触发器按所有者习惯选（如打开某 App、充电、定时、专注模式关闭），关「运行前询问」。注意：读取健康数据要求设备已解锁，锁屏触发可能失败。
 - 2026-12-02 所有者决定停用 Muse 每 30 分钟定时同步 cron `sleep-dashboard-sync`（定义保留、enabled=false，可随时恢复）；此后数据更新依赖快捷指令触发，历史 90 天数据已在 D1 中。
+
+## 21. 双层视图交互改版（2026-12-02）
+
+- 首页（`#status-stage`）：聚焦展示「当前大概率是否在睡觉」，采用状态联动环境氛围与 24 小时昼夜节律天体环（标注习惯睡眠窗口、当前时刻指针、置信度弧线、状态呼吸动效），同时保留置信度、推断依据与数据新鲜度。
+- 详情看板（`#details-view` / `#details`）：点击主按钮进入，展示 7/30/90 天联动统计卡片（含效率/阶段占比联动当前范围）、可交互时间轴详情检查条、近 30 天实睡柱状图、主睡眠入睡时刻分布图、结构化日/周/月 AI 趋势分析及快捷指令设置。
