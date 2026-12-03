@@ -112,6 +112,22 @@ const RESERVED_PAYLOAD_KEYS = new Set([
   "text",
 ]);
 
+function sanitizeMetricValue(metricType, rawValue) {
+  let value = Number(rawValue);
+  if (!Number.isFinite(value)) return null;
+  if (metricType === "blood_oxygen" && value > 0 && value <= 1) {
+    value *= 100;
+  }
+  if (POSITIVE_VITALS.has(metricType) && value <= 0) return null;
+  if (metricType === "heart_rate" && (value < 25 || value > 220)) return null;
+  if (metricType === "resting_heart_rate" && (value < 25 || value > 160)) return null;
+  if (metricType === "hrv" && (value < 2 || value > 300)) return null;
+  if (metricType === "respiratory_rate" && (value < 5 || value > 50)) return null;
+  if (metricType === "blood_oxygen" && (value < 50 || value > 100)) return null;
+  if (metricType === "wrist_temperature" && (value < -5 || value > 45)) return null;
+  return value;
+}
+
 function normalizeSample(item, fallbackTimeZone) {
   if (!item || typeof item !== "object") return null;
   const metricType = normalizeMetricType(item.metricType ?? item.type ?? item.metric ?? item.name);
@@ -121,10 +137,9 @@ function normalizeSample(item, fallbackTimeZone) {
   const startUtc = parseTimestampUtc(item.startUtc ?? item.start ?? item.date ?? item.timestamp, tz);
   const endRaw = item.endUtc ?? item.end;
   const endUtc = endRaw ? parseTimestampUtc(endRaw, tz) : startUtc;
-  const value = Number(item.value ?? item.val ?? item.quantity);
+  const value = sanitizeMetricValue(metricType, item.value ?? item.val ?? item.quantity);
 
-  if (!startUtc || !endUtc || endUtc < startUtc || !Number.isFinite(value)) return null;
-  if (POSITIVE_VITALS.has(metricType) && value <= 0) return null;
+  if (!startUtc || !endUtc || endUtc < startUtc || value === null) return null;
 
   return {
     id: `${metricType}:${startUtc}:${endUtc}`,
@@ -237,8 +252,15 @@ function round(value, digits = 1) {
   return Math.round(value * f) / f;
 }
 
-export function summarizeHealthSignals(samples, { now = new Date(), ownerTimeZone = "UTC" } = {}) {
-  if (!samples || !samples.length) {
+export function summarizeHealthSignals(rawSamples, { now = new Date(), ownerTimeZone = "UTC" } = {}) {
+  const samples = (rawSamples || [])
+    .map((s) => {
+      const value = sanitizeMetricValue(s.metricType, s.value);
+      return value === null ? null : { ...s, value };
+    })
+    .filter(Boolean);
+
+  if (!samples.length) {
     return {
       totalSamples: 0,
       availableTypes: [],
