@@ -162,20 +162,48 @@ export async function buildMuseContext({
     };
   }
 
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const latestSyncAt = sync?.sourceLatestAt || sync?.finishedAt || null;
+  const latestSessionEndUtc = status.latestSession?.endUtc
+    ? Math.floor(Date.parse(status.latestSession.endUtc) / 1000)
+    : null;
+  const last3Days = recentDays.slice(-3);
+  const recent3DayAvgAsleepHours = last3Days.length
+    ? round(last3Days.reduce((sum, d) => sum + (d.asleepHours || 0), 0) / last3Days.length)
+    : null;
+  const targetHours = round((settings.targetSleepMinutes || 480) / 60);
+  const recent3DayDebtHours = last3Days.length
+    ? round(last3Days.reduce((sum, d) => sum + Math.max(0, targetHours - (d.asleepHours || 0)), 0))
+    : null;
+
+  const timingSignals = {
+    localClock: formatClockMinutes(minutesOfDayInTimeZone(now, ownerTimeZone)),
+    localMinutesOfDay: Math.round(minutesOfDayInTimeZone(now, ownerTimeZone)),
+    hoursSinceLastSync: latestSyncAt ? round((nowSec - latestSyncAt) / 3600) : null,
+    hoursSinceLastSessionEnd: latestSessionEndUtc ? round((nowSec - latestSessionEndUtc) / 3600) : null,
+    minutesSinceLastEvent: latestEvent?.occurredAt ? Math.round((nowSec - latestEvent.occurredAt) / 60) : null,
+    recent3DayAvgAsleepHours,
+    recent3DayDebtHours,
+    weeklyOnsetStdMinutes: periods.weekly?.metrics?.onsetStdMinutes ?? null,
+    weeklyAvgOnset: periods.weekly?.metrics?.averageOnset ?? null,
+    weeklyAvgWake: periods.weekly?.metrics?.averageWake ?? null,
+  };
+
   return {
     generatedAt: now.toISOString(),
     ownerTimeZone,
     localTime: now.toLocaleString("zh-CN", { timeZone: ownerTimeZone, hour12: false }),
+    timingSignals,
     deterministicStatus: status,
     sync,
     recentEvents: events.slice(0, 20),
     recentDays,
     periods,
     guidelines: {
-      grounding: "Only cite numbers computed by the server in periods/recentDays/deterministicStatus.",
-      medical: "No medical diagnosis, no medication or supplement dosage advice.",
+      grounding: "Only cite numbers computed by the server in periods/recentDays/timingSignals/deterministicStatus.",
+      medical: "Offer evidence-based sleep science & hygiene guidance only; no clinical medical diagnosis or medication dosages.",
       missingData: "Missing days must not be treated as 0 hours of sleep.",
-      markdownSections: ["## 结论", "## 趋势", "## 异常", "## 建议", "## 数据限制"],
+      markdownSections: ["## 核心洞察", "## 深度趋势", "## 异常与节律", "## 睡眠医学建议", "## 数据限制"],
     },
   };
 }
@@ -208,7 +236,7 @@ export function normalizeMusePublishPayload(body, { nowSec, snapshots }) {
     conf = Math.max(0.05, Math.min(0.99, Math.round(conf * 100) / 100));
     const validMinutes = Math.max(15, Math.min(720, Number(rawStatus.validMinutes) || 180));
     const reasons = Array.isArray(rawStatus.reasons)
-      ? rawStatus.reasons.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 4)
+      ? rawStatus.reasons.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 5)
       : [];
 
     statusAssessment = {
