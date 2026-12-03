@@ -262,7 +262,26 @@ export async function getLatestAnalyses(env) {
 
 export async function upsertHealthSamples(env, samples, now = Math.floor(Date.now() / 1000)) {
   if (!samples || !samples.length) return 0;
-  const statements = samples.map((s) =>
+
+  // Group span [minStart, maxEnd] per metricType so changing Shortcut `Group by` (e.g. Minute/Hour/None)
+  // cleanly replaces that window instead of leaving duplicate overlapping rows in D1.
+  const spans = new Map();
+  for (const s of samples) {
+    const cur = spans.get(s.metricType);
+    if (!cur) spans.set(s.metricType, { minStart: s.startUtc, maxEnd: s.endUtc });
+    else {
+      if (s.startUtc < cur.minStart) cur.minStart = s.startUtc;
+      if (s.endUtc > cur.maxEnd) cur.maxEnd = s.endUtc;
+    }
+  }
+
+  const deleteStatements = [...spans.entries()].map(([metricType, span]) =>
+    env.DB.prepare(
+      "DELETE FROM health_samples WHERE metric_type = ? AND start_utc >= ? AND end_utc <= ?",
+    ).bind(metricType, span.minStart, span.maxEnd),
+  );
+
+  const insertStatements = samples.map((s) =>
     env.DB.prepare(
       `INSERT INTO health_samples(
          id, metric_type, start_utc, end_utc, value, unit, source, source_timezone, raw_json, updated_at
@@ -287,6 +306,8 @@ export async function upsertHealthSamples(env, samples, now = Math.floor(Date.no
       now,
     ),
   );
+
+  const statements = [...deleteStatements, ...insertStatements];
   for (let i = 0; i < statements.length; i += 50) {
     await env.DB.batch(statements.slice(i, i + 50));
   }
