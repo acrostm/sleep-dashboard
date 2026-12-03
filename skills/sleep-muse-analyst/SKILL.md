@@ -1,6 +1,6 @@
 ---
 name: sleep-muse-analyst
-description: Fetch server-computed Apple Health sleep telemetry from Sleep Dashboard D1, analyze sleep trends and real-time sleep probability using Muse's LLM, and publish structured insights & live sleep probability back to the dashboard frontend. Use whenever the user asks to analyze their sleep, check if they are currently sleeping, or update the sleep dashboard AI insights.
+description: Fetch server-computed Apple Health sleep telemetry from https://sleep.jiachz.com, analyze sleep trends and real-time sleep probability using Muse's LLM, and publish structured insights & live sleep probability back to the dashboard frontend. Use whenever the user asks to analyze their sleep, check if they are currently sleeping, or update the sleep dashboard AI insights.
 ---
 
 # Sleep Dashboard · Muse AI Analyst Skill
@@ -9,21 +9,18 @@ Use this skill when the user asks you to analyze their sleep (e.g., "分析一�
 
 ## Configuration
 
-Read the dashboard URL and Bearer token from environment variables or the user's Muse memory/config (never hardcode real tokens in files or commit them to Git):
-- `SLEEP_DASHBOARD_URL`: e.g. `https://sleep-dashboard.ohb.workers.dev`
-- `SLEEP_DASHBOARD_TOKEN`: the dashboard `EVENT_TOKEN` or `INGEST_TOKEN` (can also be copied from the dashboard's `快捷指令同步与事件推送设置` panel)
-
-> **Important**: If Cloudflare Access is enabled on the domain, ensure `/api/ingest/muse/context` and `/api/ingest/muse/publish` (or `/api/ingest/*`) have a Cloudflare Access **Bypass** rule; authentication is enforced by `Authorization: Bearer <SLEEP_DASHBOARD_TOKEN>`.
+- **Dashboard URL**: `https://sleep.jiachz.com` (no Cloudflare Access, no password)
+- **Bearer Token**: read from `$SLEEP_DASHBOARD_TOKEN` (or user's Muse memory/config; can be copied from the `快捷指令同步与事件推送设置` panel in the dashboard footer). Never commit real tokens to Git.
 
 ---
 
 ## Step 1: Fetch Server-Computed Sleep Context
 
-Call `GET <SLEEP_DASHBOARD_URL>/api/ingest/muse/context`:
+Call `GET https://sleep.jiachz.com/api/ingest/muse/context`:
 
 ```bash
 curl -sS -H "Authorization: Bearer $SLEEP_DASHBOARD_TOKEN" \
-  "$SLEEP_DASHBOARD_URL/api/ingest/muse/context"
+  "https://sleep.jiachz.com/api/ingest/muse/context"
 ```
 
 The response JSON contains:
@@ -60,10 +57,10 @@ The response JSON contains:
 
 ## Step 3: Publish Results Back to the Website
 
-`POST <SLEEP_DASHBOARD_URL>/api/ingest/muse/publish`:
+`POST https://sleep.jiachz.com/api/ingest/muse/publish`:
 
 ```bash
-curl -sS -X POST "$SLEEP_DASHBOARD_URL/api/ingest/muse/publish" \
+curl -sS -X POST "https://sleep.jiachz.com/api/ingest/muse/publish" \
   -H "Authorization: Bearer $SLEEP_DASHBOARD_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -75,7 +72,7 @@ curl -sS -X POST "$SLEEP_DASHBOARD_URL/api/ingest/muse/publish" \
       "confidence": 0.88,
       "validMinutes": 180,
       "reasons": [
-        "当前当地时间为 19:30，远早于习惯入睡窗口 00:00",
+        "当前当地时间为 19:35，早于习惯入睡窗口",
         "最近一次醒来在 07:40，日间活动状态稳定"
       ]
     },
@@ -96,7 +93,7 @@ curl -sS -X POST "$SLEEP_DASHBOARD_URL/api/ingest/muse/publish" \
   }'
 ```
 
-Once `POST /api/ingest/muse/publish` returns `{"ok": true, ...}`:
+Once `POST https://sleep.jiachz.com/api/ingest/muse/publish` returns `{"ok": true, ...}`:
 - The homepage **3D bedroom** and **sleep probability badge** immediately reflect `statusAssessment` (until `validMinutes` expires or a newer sleep session/event arrives).
 - The detailed dashboard's **AI 趋势洞察图谱** immediately displays Muse's `daily` / `weekly` / `monthly` insights.
 - Reply concisely to the user summarizing the live sleep probability and key takeaways.
