@@ -1359,7 +1359,12 @@ function renderAnalysisStudio() {
       </div>
 
       <div class="ai-cards-stack">
-        ${activeSec.items.map((item) => `<div class="ai-bullet-card">${escapeHtml(item)}</div>`).join("")}
+        ${activeSec.items
+          .map(
+            (item) =>
+              `<div class="ai-bullet-card">${escapeHtml(item).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</div>`,
+          )
+          .join("")}
       </div>
 
       <div class="ai-limit-note">

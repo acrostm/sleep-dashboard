@@ -1,11 +1,11 @@
 ---
 name: sleep-muse-analyst
-description: Fetch server-computed Apple Health sleep telemetry from https://sleep.jiachz.com, analyze sleep trends and real-time sleep probability using Muse's LLM, and publish structured insights & live sleep probability back to the dashboard frontend. Use whenever the user asks to analyze their sleep, check if they are currently sleeping, or update the sleep dashboard AI insights.
+description: Fetch server-computed Apple Health sleep telemetry from https://sleep.jiachz.com, perform deep empathetic sleep trend analysis, evidence-based sleep-medicine guidance, and multi-factor sleep probability inference using Muse's LLM, then publish results back to the dashboard frontend.
 ---
 
 # Sleep Dashboard · Muse AI Analyst Skill
 
-Use this skill when the user asks you to analyze their sleep (e.g., "分析一下我的睡眠情况", "我现在是不是在睡觉？", "更新睡眠看板分析").
+Use this skill whenever the user asks about their sleep (e.g., "分析一下我的睡眠情况", "我现在是不是在睡觉？", "帮我看看最近睡得怎么样", "更新睡眠看板分析").
 
 ## Configuration
 
@@ -23,39 +23,57 @@ curl -sS -H "Authorization: Bearer $SLEEP_DASHBOARD_TOKEN" \
   "https://sleep.jiachz.com/api/ingest/muse/context"
 ```
 
-The response JSON contains:
-- `ownerTimeZone`, `localTime`: owner's current local timezone & time.
-- `deterministicStatus`: baseline heuristic state (`state`, `label`, `confidence`, `reasons`, `habitualWindow`, `latestSession`, `latestEvent`, `freshness`).
-- `sync`: latest sync run (`finishedAt`, `sourceLatestAt`, `dataLatestAt`, `message`).
-- `recentEvents`: recent Shortcut events (`bedtime_start`, `wake_up`, `sleep_focus_on`, etc.).
-- `recentDays`: last 14 sleep days (`date`, `asleepHours`, `inBedHours`, `efficiency`, `qualityScore`, `deepMinutes`, `remMinutes`, `coreMinutes`, `awakeMinutes`, `mainOnsetLocal`, `mainWakeLocal`).
+Key fields returned:
+- `ownerTimeZone`, `localTime`: owner's current local timezone & clock.
+- `timingSignals`: elapsed hours since last sync (`hoursSinceLastSync`), elapsed hours since last sleep ended (`hoursSinceLastSessionEnd`), minutes since last Shortcut event (`minutesSinceLastEvent`), `localClock`, `recent3DayAvgAsleepHours`, `recent3DayDebtHours`, `weeklyOnsetStdMinutes`, `weeklyAvgOnset`, `weeklyAvgWake`.
+- `deterministicStatus`: heuristic baseline (`state`, `label`, `confidence`, `reasons`, `habitualWindow`, `latestSession`, `latestEvent`, `freshness`).
+- `recentEvents`: recent iPhone Shortcut events (`bedtime_start`, `wake_up`, `sleep_focus_on`, `charging_on`, etc.).
+- `recentDays`: last 14 sleep days (`date`, `asleepHours`, `inBedHours`, `efficiency`, `qualityScore`, `deepMinutes`, `remMinutes`, `coreMinutes`, `awakeMinutes`, `mainOnsetLocal`, `mainWakeLocal`, `sessions`).
 - `periods`: server-computed `daily` (1d), `weekly` (7d), and `monthly` (30d) summaries with `metrics` and `baseline` comparison.
 
 ---
 
-## Step 2: Analyze with Strict Grounding Rules
+## Step 2: Multi-Factor Sleep Probability Inference (`statusAssessment`)
 
-1. **Only cite server-computed numbers**: Every duration, percentage, score, onset/wake time, and delta MUST come directly from `periods`, `recentDays`, `deterministicStatus`, or `recentEvents`. Never invent dates or metrics.
-2. **Missing data is NOT 0 hours**: If `daysWithData < daysRequested`, explain that missing days may be due to unsynced iPhone Shortcuts or unworn watch—never treat missing days as 0h sleep.
-3. **No medical diagnosis**: Only offer practical, general sleep hygiene suggestions (consistent wake time, wind-down routine, light exposure, nap timing). Never diagnose disorders or recommend medication/supplement dosages.
-4. **Assess Real-Time Sleep Probability (`statusAssessment`)**:
-   - Weigh `localTime` against `habitualWindow` (`startMinute`–`endMinute`), `latestSession` end time, `recentEvents` (e.g., recent `bedtime_start` vs `wake_up`), and `deterministicStatus.freshness`.
-   - Choose `state` from: `"asleep"`, `"likely_asleep"`, `"awake"`, `"just_woke"`.
-   - Set `sleepProbability` (`0`–`100`, integer probability that the user is currently asleep) and `confidence` (`0.05`–`0.99`).
-   - Write 2–4 concise `reasons` (in Chinese) explicitly citing the timing, event/session evidence, and data freshness.
-5. **Write Period Insights (`analyses`)**:
-   - Produce `daily`, `weekly`, and/or `monthly` analyses in Chinese.
-   - `summary`: 1 concise sentence with key numbers.
-   - `bodyMd`: Markdown using **exact** section headings so the dashboard's interactive tabs (`结论 / 趋势 / 异常 / 建议`) render cleanly:
-     - `## 结论`
-     - `## 趋势`
-     - `## 异常`
-     - `## 建议`
-     - `## 数据限制`
+Use your full reasoning capability across **5 complementary criteria** (instead of relying on a single rule):
+
+1. **Circadian Window & Regularity**: Compare `timingSignals.localClock` with `habitualWindow` and `weeklyAvgOnset` / `weeklyAvgWake`. Factor in `weeklyOnsetStdMinutes` (if std is small, e.g. <30m, bedtime is highly predictable; if large, be more nuanced).
+2. **Homeostatic Sleep Drive (Time Awake + Sleep Debt)**: Check `hoursSinceLastSessionEnd` and `recent3DayDebtHours`. After 15–17+ hours awake or accumulated sleep debt, probability of falling asleep early rises; right after an 8h+ recovery sleep or daytime nap, probability of sleeping soon drops.
+3. **Shortcut Event Chain**: Inspect `recentEvents` (`bedtime_start`, `sleep_focus_on`, `wake_up`, `charging_on`) and `minutesSinceLastEvent`. Recent `bedtime_start` / `sleep_focus_on` without a later `wake_up` strongly raises sleep probability; a recent `wake_up` resets it.
+4. **Session Continuation vs Completion**: Check `latestSession` end time—did a sleep session just end (`just_woke`), or has there been no sync during the middle of the night because iPhone is locked/idle while sleeping?
+5. **Data Freshness Calibration**: Weigh `hoursSinceLastSync` into `confidence` (never claim 95%+ certainty if data is >12h stale; explain the uncertainty transparently).
+
+Output:
+- `state`: `"asleep"` | `"likely_asleep"` | `"awake"` | `"just_woke"`
+- `label`: natural Chinese status (e.g. `"正在熟睡"`, `"可能正在睡"`, `"清醒活动"`, `"刚醒不久"`)
+- `sleepProbability`: integer `0`–`100`
+- `confidence`: `0.05`–`0.99`
+- `validMinutes`: `180` (automatically expires or yields earlier if new sleep data/events arrive)
+- `reasons`: 3–5 concise, specific Chinese reasons citing the exact signals & freshness.
 
 ---
 
-## Step 3: Publish Results Back to the Website
+## Step 3: Deep, Empathetic AI Trend Insights (`analyses`)
+
+You have full freedom to write **warm, human, insightful, and substantive** analysis—do NOT write dry one-liners!
+Every `## 标题` in `bodyMd` automatically becomes an interactive tab on the dashboard, and every paragraph/bullet becomes a clean card (supports `**加粗**` emphasis).
+
+### Guidelines
+1. **Strict Grounding**: Every number, date, percentage, and duration MUST come from the server JSON (`periods`, `recentDays`, `timingSignals`, `deterministicStatus`).
+2. **Missing Data != 0h**: If `daysWithData < daysRequested`, note sync/wear gaps—never treat missing days as 0h sleep.
+3. **No Clinical Diagnosis**: Do NOT diagnose sleep disorders or prescribe medication/supplement dosages. You SHOULD give **evidence-based sleep-medicine / circadian-science guidance** (e.g., morning bright-light anchoring, sleep pressure & adenosine management, REM/deep-sleep preservation, caffeine cutoff, wind-down cues, social jetlag correction) tailored specifically to the user's actual numbers.
+4. **Tone & Depth**: Warm, supportive, observant, and concrete—like a thoughtful personal sleep coach. Use 2–4 rich paragraphs or bullets per tab (`**小标题**：详细解读...`), covering `daily`, `weekly`, and `monthly`.
+
+Recommended `##` sections:
+- `## 核心洞察` — Warm, clear takeaway on overall sleep quality, recovery, and what stands out most.
+- `## 深度趋势` — Detailed comparison vs baseline (`averageAsleepHours`, `averageEfficiency`, `deep/rem/core` balance, `sleepDebtHours`, best vs volatile days in `recentDays`).
+- `## 异常与节律` — Bedtime/wake drift (`onsetStdMinutes`), awakenings/fragmentation, daytime naps, or sync coverage gaps.
+- `## 睡眠医学建议` — Practical, evidence-based sleep-science recommendations and a concrete 3-day action plan tailored to their metrics.
+- `## 数据限制` — Transparent note on Apple Health estimation, sync freshness, and non-diagnostic scope.
+
+---
+
+## Step 4: Publish Back to the Website & Reply
 
 `POST https://sleep.jiachz.com/api/ingest/muse/publish`:
 
@@ -68,32 +86,25 @@ curl -sS -X POST "https://sleep.jiachz.com/api/ingest/muse/publish" \
     "statusAssessment": {
       "state": "awake",
       "label": "清醒",
-      "sleepProbability": 12,
-      "confidence": 0.88,
+      "sleepProbability": 10,
+      "confidence": 0.9,
       "validMinutes": 180,
       "reasons": [
-        "当前当地时间为 19:35，早于习惯入睡窗口",
-        "最近一次醒来在 07:40，日间活动状态稳定"
+        "当前当地时间 19:45，距习惯入睡窗口（约 00:00）尚有 4 小时以上",
+        "最近一次主睡眠已于 07:40 结束，日间清醒约 12 小时",
+        "近 3 天平均实睡 7.6 小时，睡眠债较低，暂无提前补觉压力",
+        "数据约 10 分钟前同步，时效性高"
       ]
     },
     "analyses": {
       "daily": {
-        "summary": "最近完整睡眠日实睡 7.6 小时，效率 94.2%，深睡与 REM 恢复结构充沛。",
-        "bodyMd": "## 结论\n- ...\n\n## 趋势\n- ...\n\n## 异常\n- ...\n\n## 建议\n- ...\n\n## 数据限制\n- 以上基于 Apple Health 设备估算与服务端确定性指标生成，非医学诊断。"
+        "summary": "昨晚实睡 7.6 小时，效率 94.2%，深睡与 REM 占比均衡，整体恢复充分。",
+        "bodyMd": "## 核心洞察\n**恢复节奏很稳**：昨晚实睡 7.6 小时，睡眠效率达到 94.2%，比近 30 天基线更稳定……\n\n## 深度趋势\n...\n\n## 异常与节律\n...\n\n## 睡眠医学建议\n**1. 晨间自然光锚定节律**：...\n**2. 睡前 45 分钟降温与降光**：...\n\n## 数据限制\n以上基于 Apple Health 设备估算与服务端确定性指标生成，仅供参考，不构成医疗诊断。"
       },
-      "weekly": {
-        "summary": "...",
-        "bodyMd": "## 结论\n...\n## 趋势\n...\n## 异常\n...\n## 建议\n...\n## 数据限制\n..."
-      },
-      "monthly": {
-        "summary": "...",
-        "bodyMd": "## 结论\n...\n## 趋势\n...\n## 异常\n...\n## 建议\n...\n## 数据限制\n..."
-      }
+      "weekly": { "summary": "...", "bodyMd": "..." },
+      "monthly": { "summary": "...", "bodyMd": "..." }
     }
   }'
 ```
 
-Once `POST https://sleep.jiachz.com/api/ingest/muse/publish` returns `{"ok": true, ...}`:
-- The homepage **3D bedroom** and **sleep probability badge** immediately reflect `statusAssessment` (until `validMinutes` expires or a newer sleep session/event arrives).
-- The detailed dashboard's **AI 趋势洞察图谱** immediately displays Muse's `daily` / `weekly` / `monthly` insights.
-- Reply concisely to the user summarizing the live sleep probability and key takeaways.
+After publishing, reply warmly and concisely to the user in chat with the live sleep probability and key recommendations.
