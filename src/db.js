@@ -80,6 +80,27 @@ export function ensureSchema(env) {
   return schemaPromise;
 }
 
+function extractSessionStages(rawJson) {
+  if (!rawJson) return null;
+  const parsed = safeJsonParse(rawJson);
+  if (!parsed || typeof parsed !== "object") return null;
+  if (Array.isArray(parsed.segments)) {
+    const valid = parsed.segments
+      .filter(
+        (seg) =>
+          Array.isArray(seg) &&
+          seg.length >= 3 &&
+          Number.isFinite(seg[0]) &&
+          Number.isFinite(seg[1]) &&
+          seg[1] > seg[0] &&
+          typeof seg[2] === "string",
+      )
+      .map(([startUtc, endUtc, stage]) => ({ startUtc, endUtc, stage }));
+    return valid.length ? valid : null;
+  }
+  return null;
+}
+
 export function rowToSession(row) {
   let efficiency = row.efficiency;
   if (
@@ -106,6 +127,7 @@ export function rowToSession(row) {
     efficiency,
     qualityScore: row.quality_score,
     awakenings: row.awakenings,
+    stages: extractSessionStages(row.raw_json),
     updatedAt: row.updated_at,
   };
 }
@@ -156,6 +178,24 @@ export async function getLatestSleepEvent(env) {
     receivedAt: row.received_at,
     source: row.source,
   };
+}
+
+export async function getRecentSleepEvents(env, { sinceUtc = 0, limit = 120 } = {}) {
+  const result = await env.DB.prepare(
+    `SELECT event_type, occurred_at, received_at, source
+     FROM sleep_events
+     WHERE event_type != 'test_ping' AND occurred_at >= ?
+     ORDER BY occurred_at ASC
+     LIMIT ?`,
+  )
+    .bind(sinceUtc, limit)
+    .all();
+  return (result.results || []).map((row) => ({
+    eventType: row.event_type,
+    occurredAt: row.occurred_at,
+    receivedAt: row.received_at,
+    source: row.source,
+  }));
 }
 
 export async function getLatestSync(env) {
