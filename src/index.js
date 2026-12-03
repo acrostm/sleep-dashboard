@@ -136,12 +136,32 @@ async function handleEventIngest(request, env) {
   if (!EVENT_TYPES.has(eventType)) return json({ error: "Unknown event type" }, 400);
   const now = Math.floor(Date.now() / 1000);
   const occurredAt = unixSeconds(body.occurredAt) || now;
+
+  if (eventType !== "test_ping") {
+    const duplicate = await env.DB.prepare(
+      `SELECT id FROM sleep_events
+       WHERE event_type = ? AND ABS(occurred_at - ?) <= 300
+       LIMIT 1`,
+    )
+      .bind(eventType, occurredAt)
+      .first();
+    if (duplicate) {
+      return json({ ok: true, event: eventType, occurredAt, deduplicated: true });
+    }
+  }
+
   await env.DB.prepare(
     "INSERT INTO sleep_events(event_type, occurred_at, received_at, source, raw_json) VALUES (?, ?, ?, ?, ?)",
   )
-    .bind(eventType, occurredAt, now, body.source ? String(body.source).slice(0, 80) : "shortcuts", JSON.stringify(body).slice(0, 2000))
+    .bind(
+      eventType,
+      occurredAt,
+      now,
+      body.source ? String(body.source).slice(0, 80) : "shortcuts",
+      JSON.stringify(body).slice(0, 2000),
+    )
     .run();
-  return json({ ok: true, event: eventType, occurredAt });
+  return json({ ok: true, event: eventType, occurredAt, deduplicated: false });
 }
 
 async function handleEventSetup(request, env) {
@@ -257,7 +277,7 @@ async function handleIngest(request, env, ctx) {
 
   const now = Math.floor(Date.now() / 1000);
   const sessions = body.sessions.map(validateSession).filter(Boolean);
-  await insertSessions(env, sessions, now);
+  const { inserted } = await insertSessions(env, sessions, now);
   if (isValidTimeZone(body.ownerTimeZone)) {
     await setSetting(env, "owner_timezone", body.ownerTimeZone);
   }
@@ -266,14 +286,14 @@ async function handleIngest(request, env, ctx) {
   await recordSyncRun(env, {
     startedAt: unixSeconds(body.startedAt) || now,
     finishedAt: now,
-    recordCount: sessions.length,
+    recordCount: inserted,
     coverageComplete: body.coverageComplete,
     dataLatestAt,
     sourceLatestAt,
     message: body.message ? String(body.message).slice(0, 500) : null,
   });
   ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
-  return json({ ok: true, accepted: sessions.length, rejected: body.sessions.length - sessions.length });
+  return json({ ok: true, accepted: sessions.length, inserted, rejected: body.sessions.length - sessions.length });
 }
 
 async function recordSyncRun(env, run) {
@@ -296,11 +316,74 @@ async function recordSyncRun(env, run) {
     .run();
 }
 
-async function insertSessions(env, sessions, now) {
-  const statements = sessions.flatMap((session) => [
-    env.DB.prepare(
-      "DELETE FROM sleep_sessions WHERE start_utc < ? AND end_utc > ?",
-    ).bind(session.endUtc, session.startUtc),
+function deduplicatePayloadSessions(sessions) {
+  const sorted = [...sessions].sort(
+    (a, b) => a.startUtc - b.startUtc || (b.endUtc - b.startUtc) - (a.endUtc - a.startUtc),
+  );
+  const kept = [];
+  for (const session of sorted) {
+    const prev = kept.at(-1);
+    if (!prev || session.startUtc >= prev.endUtc) {
+      kept.push(session);
+      continue;
+    }
+    const prevScore = prev.asleepSec + (prev.qualityScore !== null ? 60 : 0);
+    const nextScore = session.asleepSec + (session.qualityScore !== null ? 60 : 0);
+    if (nextScore >= prevScore) {
+      kept[kept.length - 1] = session;
+    }
+  }
+  return kept;
+}
+
+export async function insertSessions(env, sessions, now, { preserveWider = false } = {}) {
+  const cleanSessions = deduplicatePayloadSessions(sessions);
+  const toWrite = [];
+  let skipped = 0;
+
+  for (const session of cleanSessions) {
+    if (preserveWider) {
+      const existingResult = await env.DB.prepare(
+        `SELECT id, start_utc, end_utc, source_timezone, quality_score, asleep_sec
+         FROM sleep_sessions
+         WHERE start_utc < ? AND end_utc > ?`,
+      )
+        .bind(session.endUtc, session.startUtc)
+        .all();
+      const existingRows = existingResult.results || [];
+      const widerExisting = existingRows.find(
+        (row) =>
+          row.start_utc < session.startUtc - 300 &&
+          row.end_utc >= session.endUtc - 60 &&
+          row.end_utc - row.start_utc <= 16 * 3600 &&
+          row.asleep_sec >= session.asleepSec,
+      );
+      if (widerExisting) {
+        skipped += 1;
+        continue;
+      }
+      const sameNight = existingRows.find(
+        (row) =>
+          Math.abs(row.start_utc - session.startUtc) <= 1800 &&
+          Math.abs(row.end_utc - session.endUtc) <= 1800,
+      );
+      if (sameNight) {
+        toWrite.push({
+          ...session,
+          sourceTimezone: session.sourceTimezone || sameNight.source_timezone || null,
+          qualityScore: session.qualityScore ?? sameNight.quality_score ?? null,
+        });
+        continue;
+      }
+    }
+    toWrite.push(session);
+  }
+
+  const statements = toWrite.flatMap((session) => [
+    env.DB.prepare("DELETE FROM sleep_sessions WHERE start_utc < ? AND end_utc > ?").bind(
+      session.endUtc,
+      session.startUtc,
+    ),
     env.DB.prepare(
       `INSERT INTO sleep_sessions(
          id, start_utc, end_utc, source_timezone, asleep_sec, in_bed_sec,
@@ -346,32 +429,72 @@ async function insertSessions(env, sessions, now) {
   for (let index = 0; index < statements.length; index += 50) {
     await env.DB.batch(statements.slice(index, index + 50));
   }
+
+  return { inserted: toWrite.length, skipped };
 }
 
 async function handleShortcutIngest(request, env, ctx) {
   if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
   const raw = await request.text();
   let sleepText = raw;
+  let bodyOwnerTimeZone = null;
   try {
     const body = JSON.parse(raw);
-    sleepText = body.sleep || body.samplesText || "";
+    if (body && typeof body === "object") {
+      sleepText = body.sleep ?? body.samplesText ?? "";
+      if (isValidTimeZone(body.ownerTimeZone)) bodyOwnerTimeZone = body.ownerTimeZone;
+    }
   } catch {}
-  const samples = parseShortcutSleep(sleepText);
-  const sessions = aggregateShortcutSessions(samples);
-  if (!sessions.length) return json({ error: "No valid sleep samples" }, 400);
+
+  const settings = await getSettings(env);
+  const ownerTimeZone = bodyOwnerTimeZone || settings.ownerTimeZone;
+  if (bodyOwnerTimeZone) {
+    await setSetting(env, "owner_timezone", bodyOwnerTimeZone);
+  }
+
   const now = Math.floor(Date.now() / 1000);
-  await insertSessions(env, sessions, now);
+  if (!String(sleepText || "").trim()) {
+    await recordSyncRun(env, {
+      startedAt: now,
+      finishedAt: now,
+      recordCount: 0,
+      coverageComplete: null,
+      dataLatestAt: null,
+      sourceLatestAt: now,
+      message: "shortcuts health sync (no samples)",
+    });
+    return json({ ok: true, samples: 0, sessions: 0, inserted: 0, skipped: 0 });
+  }
+
+  const samples = parseShortcutSleep(sleepText, { fallbackTimeZone: ownerTimeZone });
+  if (!samples.length) return json({ error: "No valid sleep samples" }, 400);
+
+  const sessions = aggregateShortcutSessions(samples, { sourceTimezone: ownerTimeZone });
+  if (!sessions.length) {
+    await recordSyncRun(env, {
+      startedAt: now,
+      finishedAt: now,
+      recordCount: 0,
+      coverageComplete: null,
+      dataLatestAt: null,
+      sourceLatestAt: now,
+      message: "shortcuts health sync (no asleep stages yet)",
+    });
+    return json({ ok: true, samples: samples.length, sessions: 0, inserted: 0, skipped: 0 });
+  }
+
+  const { inserted, skipped } = await insertSessions(env, sessions, now, { preserveWider: true });
   await recordSyncRun(env, {
     startedAt: now,
     finishedAt: now,
-    recordCount: sessions.length,
+    recordCount: inserted,
     coverageComplete: null,
     dataLatestAt: Math.max(...sessions.map((session) => session.endUtc)),
     sourceLatestAt: now,
     message: "shortcuts health sync",
   });
   ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
-  return json({ ok: true, samples: samples.length, sessions: sessions.length });
+  return json({ ok: true, samples: samples.length, sessions: sessions.length, inserted, skipped });
 }
 
 async function handleDashboard(request, env) {
