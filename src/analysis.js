@@ -84,7 +84,7 @@ function extractAiText(result) {
 
 async function generateBody(env, period, metrics, baseline) {
   const fallback = fallbackBody(period, metrics, baseline);
-  if (!env.AI || !metrics.daysWithData) {
+  if (env.ENABLE_WORKERS_AI !== "true" || !env.AI || !metrics.daysWithData) {
     return { body: fallback, model: "deterministic-fallback" };
   }
 
@@ -148,13 +148,16 @@ export async function ensureAnalyses(env, { force = false, now = new Date(), max
     };
     const metricsHash = await sha256Hex(JSON.stringify(metricsPayload));
     const existing = await env.DB.prepare(
-      `SELECT metrics_hash FROM analyses
+      `SELECT metrics_hash, model FROM analyses
        WHERE period_type = ? AND period_start_utc = ? AND period_end_utc = ?`,
     )
       .bind(period.type, periodStartUtc, periodEndUtc)
       .first();
 
     if (!force && existing?.metrics_hash === metricsHash) continue;
+    if (!force && existing?.model && existing.model !== "deterministic-fallback" && env.ENABLE_WORKERS_AI !== "true") {
+      continue;
+    }
     candidates.push({
       period,
       dates,

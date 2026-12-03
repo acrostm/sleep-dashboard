@@ -537,3 +537,13 @@ npm run deploy
 - 详情看板（`#details-view` / `#details`）：收纳全部深度数据可视化——顶部展示最新睡眠三联摘要卡（Sleep Score 四维拆解、当日睡眠与阶段条、24h Sleep Circle 节律圆环），下方包含 6 维核心算法矩阵、以图表和对比卡为主的交互式 AI 趋势洞察工作台及 7 组深度科学图表。
 - 访问方式：已移除页面密码登录（`#login-view`、`/api/login`、`/api/logout`），打开即直达主页；写入接口（`/api/ingest/*`）仍保留 Bearer Token 鉴权，若启用 Cloudflare Access 仍可在边缘层校验 `Cf-Access-Authenticated-User-Email`。
 
+## 22. 外部大模型（Muse）分析接口与 Workers AI 零费用默认策略（2026-12-02）
+
+- **Workers AI 默认关闭**：`wrangler.jsonc` 默认配置 `ENABLE_WORKERS_AI="false"`，`src/analysis.js` 仅在无外部模型写入且明确开启时才调用 Workers AI；默认使用纯本地 `deterministic-fallback`（0 费用）。
+- **Muse 读取上下文**：`GET /api/ingest/muse/context`（Bearer 鉴权复用 `EVENT_TOKEN` / `INGEST_TOKEN`），返回服务端确定性计算的 `deterministicStatus`、最近 14 天摘要 `recentDays`、`recentEvents`、`sync` 及 `daily / weekly / monthly` 周期指标与基线对比。
+- **Muse 写回研判与洞察**：`POST /api/ingest/muse/publish`（Bearer 鉴权），支持同时写回：
+  - `statusAssessment`：当前在睡状态与睡眠概率（`0–100%`）、置信度、依据与有效期（默认 180 分钟，若期间有更新的睡眠 session 或快捷指令事件写入则自动让位给实时推测）；首页胶囊展示 `Muse AI · 睡眠概率 XX%`，3D 卧室小人同步联动；
+  - `analyses`：`daily / weekly / monthly` 结构化 Markdown（`## 结论 / ## 趋势 / ## 异常 / ## 建议 / ## 数据限制`），写入 D1 `analyses` 表并在详情看板「AI 趋势洞察图谱」立即展示。
+- **配套 Skill**：仓库内提供 [`skills/sleep-muse-analyst/SKILL.md`](../skills/sleep-muse-analyst/SKILL.md)，可供手机/Mac 端 Muse 直接学习并在对话触发时自动完成「拉取 → 分析 → 写回 → 汇报」闭环。
+
+
