@@ -302,11 +302,15 @@ export function summarizeHealthSignals(rawSamples, { now = new Date(), ownerTime
   const stepsToday = (byType.get("steps") || [])
     .filter((s) => dateKeyInTimeZone(new Date(s.startUtc * 1000), ownerTimeZone) === todayKey)
     .reduce((acc, s) => acc + s.value, 0);
+  const activeEnergyToday = (byType.get("active_energy") || [])
+    .filter((s) => dateKeyInTimeZone(new Date(s.startUtc * 1000), ownerTimeZone) === todayKey)
+    .reduce((acc, s) => acc + s.value, 0);
 
   const realtime = {
     stepsLast1h: Math.round(sumSince("steps", nowSec - 3600)),
     stepsLast3h: Math.round(sumSince("steps", nowSec - 10800)),
     stepsToday: Math.round(stepsToday),
+    activeEnergyToday: Math.round(activeEnergyToday),
     latestHeartRate: latestOf("heart_rate"),
     hrAvgLast2h: hrRecent2h.length
       ? round(hrRecent2h.reduce((a, b) => a + b.value, 0) / hrRecent2h.length, 1)
@@ -321,7 +325,7 @@ export function summarizeHealthSignals(rawSamples, { now = new Date(), ownerTime
     lastWorkout: latestOf("workout"),
   };
 
-  // Group daily physiological & activity summaries (last 14 days)
+  // Group daily physiological & activity summaries (up to 30 days)
   const dayMap = new Map();
   for (const s of samples) {
     const dayKey = dateKeyInTimeZone(new Date(s.startUtc * 1000), ownerTimeZone);
@@ -338,13 +342,14 @@ export function summarizeHealthSignals(rawSamples, { now = new Date(), ownerTime
 
   const dailyHealth = [...dayMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .slice(-14)
+    .slice(-30)
     .map(([date, b]) => ({
       date,
       steps: sum(b.steps, 0),
       activeEnergy: sum(b.active_energy, 0),
       avgHeartRate: avg(b.heart_rate, 1),
       minHeartRate: b.heart_rate?.length ? round(Math.min(...b.heart_rate), 1) : null,
+      maxHeartRate: b.heart_rate?.length ? round(Math.max(...b.heart_rate), 1) : null,
       restingHeartRate: avg(b.resting_heart_rate, 1),
       avgHrv: avg(b.hrv, 1),
       respiratoryRate: avg(b.respiratory_rate, 1),
@@ -352,10 +357,101 @@ export function summarizeHealthSignals(rawSamples, { now = new Date(), ownerTime
       workouts: b.workout?.length || 0,
     }));
 
+  // 48h continuous heart rate series (evenly downsampled if > 140 points)
+  const hr48hRaw = (byType.get("heart_rate") || []).filter((s) => s.endUtc >= nowSec - 48 * 3600);
+  const stepStride = hr48hRaw.length > 140 ? Math.ceil(hr48hRaw.length / 140) : 1;
+  const recentHeartRateSeries = hr48hRaw
+    .filter((_, idx) => idx % stepStride === 0 || idx === hr48hRaw.length - 1)
+    .map((s) => ({ t: s.endUtc, v: round(s.value, 1) }));
+
+  // 48h hourly activity buckets (steps & active energy)
+  const activityStartHour = Math.floor((nowSec - 48 * 3600) / 3600) * 3600;
+  const hourBuckets = new Map();
+  for (const type of ["steps", "active_energy"]) {
+    for (const s of byType.get(type) || []) {
+      if (s.endUtc < activityStartHour) continue;
+      const bucketTs = Math.floor(s.startUtc / 3600) * 3600;
+      if (!hourBuckets.has(bucketTs)) hourBuckets.set(bucketTs, { t: bucketTs, steps: 0, activeEnergy: 0 });
+      const row = hourBuckets.get(bucketTs);
+      if (type === "steps") row.steps += s.value;
+      else row.activeEnergy += s.value;
+    }
+  }
+  const hourlyActivitySeries = [...hourBuckets.values()]
+    .sort((a, b) => a.t - b.t)
+    .map((row) => ({
+      t: row.t,
+      steps: Math.round(row.steps),
+      activeEnergy: Math.round(row.activeEnergy),
+    }));
+
+  // Derived 7-day physiological parameters & composite Readiness Index
+  const last7 = dailyHealth.slice(-7);
+  const meanField = (key, digits = 1) => {
+    const vals = last7.map((d) => d[key]).filter((v) => Number.isFinite(v));
+    return vals.length ? round(vals.reduce((a, b) => a + b, 0) / vals.length, digits) : null;
+  };
+  const avgHr7d = meanField("avgHeartRate", 1);
+  const minHr7d = meanField("minHeartRate", 1);
+  const avgRhr7d = meanField("restingHeartRate", 1);
+  const avgHrv7d = meanField("avgHrv", 1);
+  const avgResp7d = meanField("respiratoryRate", 1);
+  const avgSpo27d = meanField("bloodOxygen", 1);
+  const avgSteps7d = meanField("steps", 0);
+  const avgActiveEnergy7d = meanField("activeEnergy", 0);
+
+  // Cardiovascular Dip % = (avgHR - minHR) / avgHR * 100 (healthy nocturnal/rest dip is ~12-25%)
+  const cardioDipPct =
+    Number.isFinite(avgHr7d) && Number.isFinite(minHr7d) && avgHr7d > 0
+      ? round(((avgHr7d - minHr7d) / avgHr7d) * 100, 1)
+      : null;
+
+  // Physiological Readiness Index (0-100) using only available signals (no penalty for unsynced metrics)
+  const readinessParts = [];
+  if (Number.isFinite(avgRhr7d)) {
+    const rhrScore = Math.max(40, Math.min(100, 100 - Math.max(0, avgRhr7d - 55) * 1.4));
+    readinessParts.push(rhrScore);
+  }
+  if (Number.isFinite(cardioDipPct)) {
+    const dipScore = Math.max(45, Math.min(100, 100 - Math.abs(cardioDipPct - 18) * 2.2));
+    readinessParts.push(dipScore);
+  }
+  if (Number.isFinite(avgHrv7d)) {
+    const hrvScore = Math.max(45, Math.min(100, 50 + avgHrv7d * 0.72));
+    readinessParts.push(hrvScore);
+  }
+  if (Number.isFinite(avgResp7d)) {
+    const respScore = Math.max(55, Math.min(100, 100 - Math.abs(avgResp7d - 14.5) * 6));
+    readinessParts.push(respScore);
+  }
+  if (Number.isFinite(avgSpo27d)) {
+    const spo2Score = Math.max(50, Math.min(100, 60 + Math.max(0, avgSpo27d - 92) * 5.5));
+    readinessParts.push(spo2Score);
+  }
+  const readinessIndex = readinessParts.length
+    ? Math.round(readinessParts.reduce((a, b) => a + b, 0) / readinessParts.length)
+    : null;
+
+  const computed = {
+    cardioDipPct,
+    readinessIndex,
+    avgHr7d,
+    minHr7d,
+    avgRhr7d,
+    avgHrv7d,
+    avgResp7d,
+    avgSpo27d,
+    avgSteps7d,
+    avgActiveEnergy7d,
+  };
+
   return {
     totalSamples: samples.length,
     availableTypes,
     realtime,
+    computed,
     dailyHealth,
+    recentHeartRateSeries,
+    hourlyActivitySeries,
   };
 }

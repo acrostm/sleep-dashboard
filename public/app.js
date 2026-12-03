@@ -1868,11 +1868,524 @@ function renderScatterAndEvents(rangeData) {
   }
 }
 
+function pearsonCorrelation(pairs) {
+  if (!pairs || pairs.length < 3) return null;
+  const n = pairs.length;
+  const meanX = pairs.reduce((s, [x]) => s + x, 0) / n;
+  const meanY = pairs.reduce((s, [, y]) => s + y, 0) / n;
+  let num = 0;
+  let denX = 0;
+  let denY = 0;
+  for (const [x, y] of pairs) {
+    const dx = x - meanX;
+    const dy = y - meanY;
+    num += dx * dy;
+    denX += dx * dx;
+    denY += dy * dy;
+  }
+  if (denX <= 0 || denY <= 0) return null;
+  return num / Math.sqrt(denX * denY);
+}
+
+const HEALTH_TYPE_LABELS = {
+  heart_rate: "心率",
+  resting_heart_rate: "静息心率",
+  hrv: "HRV",
+  steps: "步数",
+  active_energy: "活动能量",
+  respiratory_rate: "呼吸频率",
+  blood_oxygen: "血氧",
+  wrist_temperature: "腕温",
+  workout: "锻炼",
+};
+
+function renderBiometricsSuite(rangeData) {
+  const health = dashboard.health || { totalSamples: 0, availableTypes: [], realtime: null, computed: {}, dailyHealth: [] };
+  const rt = health.realtime || {};
+  const comp = health.computed || {};
+  const dailyHealth = health.dailyHealth || [];
+
+  const badge = $("#biometrics-coverage-badge");
+  if (badge) {
+    if (health.totalSamples > 0) {
+      const names = (health.availableTypes || []).map((t) => HEALTH_TYPE_LABELS[t] || t).join(" · ");
+      badge.textContent = `已接入 ${health.totalSamples} 条样本 · ${names}`;
+    } else {
+      badge.textContent = "等待快捷指令同步全量健康数据";
+    }
+  }
+
+  // Pair daily steps with same-day sleep duration for Pearson correlation
+  const sleepByDate = new Map(rangeData.allDays.map((d) => [d.date, d]));
+  const stepSleepPairs = dailyHealth
+    .filter((d) => Number.isFinite(d.steps) && d.steps > 0 && sleepByDate.has(d.date))
+    .map((d) => [d.steps, sleepByDate.get(d.date).asleepSec / 3600]);
+  const stepSleepR = pearsonCorrelation(stepSleepPairs);
+
+  const hrSleepPairs = dailyHealth
+    .filter((d) => Number.isFinite(d.avgHeartRate) && sleepByDate.has(d.date))
+    .map((d) => [d.avgHeartRate, sleepByDate.get(d.date).efficiency || 90]);
+  const hrEffR = pearsonCorrelation(hrSleepPairs);
+
+  // 1. 6-Card Physiological & Activity KPI Matrix
+  const kpiGrid = $("#biometrics-kpi-grid");
+  if (kpiGrid) {
+    const latestHr = rt.latestHeartRate;
+    const latestRhr = rt.latestRestingHr;
+    const latestHrv = rt.latestHrv;
+    const latestResp = rt.latestRespiratoryRate;
+    const latestSpo2 = rt.latestBloodOxygen;
+
+    const cards = [
+      {
+        label: "实时心率 & 2h 波动",
+        badge: latestHr ? `${latestHr.minutesAgo}m 前` : "待同步",
+        badgeClass: "",
+        value: latestHr ? `${Math.round(latestHr.value)} bpm` : "--",
+        unit: Number.isFinite(comp.cardioDipPct) ? `夜间降幅 ${comp.cardioDipPct}%` : "",
+        sub: Number.isFinite(rt.hrAvgLast2h)
+          ? `近 2h 均 ${rt.hrAvgLast2h} · 区间 ${rt.hrMinLast2h}–${rt.hrMaxLast2h} bpm`
+          : Number.isFinite(comp.avgHr7d)
+            ? `7 日均心率 ${comp.avgHr7d} · 最低 ${comp.minHr7d} bpm`
+            : "在快捷指令添加 Heart Rate 同步",
+      },
+      {
+        label: "静息心率 & 就绪指数",
+        badge: Number.isFinite(comp.readinessIndex) ? `就绪 ${comp.readinessIndex}` : "生理恢复",
+        badgeClass: Number.isFinite(comp.readinessIndex) && comp.readinessIndex < 68 ? "warn" : "",
+        value: latestRhr ? `${Math.round(latestRhr.value)} bpm` : Number.isFinite(comp.avgRhr7d) ? `${comp.avgRhr7d} bpm` : "--",
+        unit: Number.isFinite(comp.cardioDipPct)
+          ? comp.cardioDipPct >= 12
+            ? "降幅充沛"
+            : "降幅偏平"
+          : "",
+        sub: Number.isFinite(comp.avgRhr7d)
+          ? `7 日静息均值 ${comp.avgRhr7d} bpm · 融合心率/恢复度`
+          : "静息心率越平稳，心血管恢复越充分",
+      },
+      {
+        label: "自主神经 HRV (SDNN)",
+        badge: latestHrv ? `${latestHrv.minutesAgo}m 前` : "副交感",
+        badgeClass: latestHrv && latestHrv.value < 28 ? "warn" : "",
+        value: latestHrv ? `${Math.round(latestHrv.value)} ms` : Number.isFinite(comp.avgHrv7d) ? `${comp.avgHrv7d} ms` : "--",
+        unit: Number.isFinite(comp.avgHrv7d) ? (comp.avgHrv7d >= 45 ? "恢复充沛" : "中等负荷") : "",
+        sub: Number.isFinite(comp.avgHrv7d)
+          ? `7 日均值 ${comp.avgHrv7d} ms · 衡量神经压力恢复`
+          : "在快捷指令添加 Heart Rate Variability",
+      },
+      {
+        label: "今日步数 & 活动能量",
+        badge: rt.stepsLast1h > 0 ? `近1h +${rt.stepsLast1h}` : "近1h 静息",
+        badgeClass: "",
+        value: Number.isFinite(rt.stepsToday) && (rt.stepsToday > 0 || health.availableTypes.includes("steps"))
+          ? `${rt.stepsToday.toLocaleString()} 步`
+          : "--",
+        unit: Number.isFinite(comp.avgSteps7d) ? `7日均 ${comp.avgSteps7d.toLocaleString()}` : "",
+        sub: `近 3h ${rt.stepsLast3h ?? 0} 步 · 今日消耗 ${rt.activeEnergyToday ?? 0} kcal`,
+      },
+      {
+        label: "呼吸频率 & 血氧 SpO₂",
+        badge: latestSpo2 ? `SpO₂ ${latestSpo2.value}%` : "夜间体征",
+        badgeClass: latestSpo2 && latestSpo2.value < 95 ? "warn" : "",
+        value: latestResp
+          ? `${latestResp.value} 次/分`
+          : Number.isFinite(comp.avgResp7d)
+            ? `${comp.avgResp7d} 次/分`
+            : latestSpo2
+              ? `${latestSpo2.value}%`
+              : "--",
+        unit: Number.isFinite(comp.avgSpo27d) ? `7日血氧 ${comp.avgSpo27d}%` : "",
+        sub: Number.isFinite(comp.avgResp7d)
+          ? `7 日呼吸均 ${comp.avgResp7d} 次/分（参考 12–18）`
+          : "正常成人夜间静息呼吸约 12–18 次/分",
+      },
+      {
+        label: "活动—睡眠关联系数",
+        badge: stepSleepPairs.length >= 3 ? `样本 ${stepSleepPairs.length} 天` : "多日积累中",
+        badgeClass: "",
+        value: stepSleepR !== null ? `r = ${stepSleepR >= 0 ? "+" : ""}${stepSleepR.toFixed(2)}` : "--",
+        unit: hrEffR !== null ? `心率×效率 r=${hrEffR.toFixed(2)}` : "",
+        sub:
+          stepSleepR !== null
+            ? stepSleepR > 0.25
+              ? "步数越多当晚实睡越长（正相关）"
+              : stepSleepR < -0.25
+                ? "高活动日反而睡得偏短，注意恢复"
+                : "步数与睡眠时长呈弱相关，受作息主导"
+            : "累计满 3 天步数+睡眠数据后自动计算",
+      },
+    ];
+
+    kpiGrid.innerHTML = cards
+      .map(
+        (c) => `
+        <article class="kpi-card liquid-glass">
+          <div class="kpi-top">
+            <span class="kpi-label">${escapeHtml(c.label)}</span>
+            <span class="kpi-badge ${c.badgeClass} tabular">${escapeHtml(c.badge)}</span>
+          </div>
+          <div class="kpi-main">
+            <strong class="kpi-value tabular">${escapeHtml(c.value)}</strong>
+            <span class="widget-meta tabular">${escapeHtml(c.unit)}</span>
+          </div>
+          <span class="kpi-sub tabular">${escapeHtml(c.sub)}</span>
+        </article>`,
+      )
+      .join("");
+  }
+
+  // 2. Chart A: 48h Continuous Heart Rate Trace + Sleep Window Overlay
+  const hrBox = $("#hr-curve-chart");
+  if (hrBox) {
+    const series = health.recentHeartRateSeries || [];
+    if (series.length < 2) {
+      hrBox.innerHTML = `<div class="chart-empty-state">暂无近 48 小时连续心率样本。<br/>在快捷指令中开启 Heart Rate（Group by: None）同步后，将自动绘制心率轨迹与睡眠叠加带。</div>`;
+    } else {
+      const w = 560;
+      const h = 236;
+      const padL = 38;
+      const padR = 14;
+      const padT = 18;
+      const padB = 28;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const tMin = series[0].t;
+      const tMax = Math.max(series.at(-1).t, tMin + 3600);
+      const vals = series.map((p) => p.v);
+      const vMin = Math.max(35, Math.floor((Math.min(...vals) - 8) / 10) * 10);
+      const vMax = Math.min(200, Math.ceil((Math.max(...vals) + 8) / 10) * 10);
+      const xOf = (t) => padL + ((t - tMin) / Math.max(1, tMax - tMin)) * plotW;
+      const yOf = (v) => padT + plotH - ((v - vMin) / Math.max(1, vMax - vMin)) * plotH;
+
+      // Sleep overlay bands intersecting [tMin, tMax]
+      const sleepBands = (dashboard.sessions || [])
+        .filter((s) => s.endUtc > tMin && s.startUtc < tMax)
+        .map((s) => {
+          const x1 = xOf(Math.max(tMin, s.startUtc));
+          const x2 = xOf(Math.min(tMax, s.endUtc));
+          return `<rect x="${x1.toFixed(1)}" y="${padT}" width="${Math.max(3, x2 - x1).toFixed(1)}" height="${plotH}" rx="4" fill="rgba(44, 140, 244, 0.16)" stroke="rgba(98, 220, 250, 0.25)" stroke-width="0.8" data-tip="睡眠窗口 · ${escapeHtml(formatDateTime(s.startUtc))} → ${escapeHtml(formatTimeOnly(s.endUtc))}"></rect>`;
+        })
+        .join("");
+
+      const pathD = series
+        .map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.t).toFixed(1)} ${yOf(p.v).toFixed(1)}`)
+        .join(" ");
+      const areaD = `${pathD} L${xOf(series.at(-1).t).toFixed(1)} ${(padT + plotH).toFixed(1)} L${xOf(series[0].t).toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+
+      const rhrRef = rt.latestRestingHr?.value ?? comp.avgRhr7d;
+      const rhrLine =
+        Number.isFinite(rhrRef) && rhrRef >= vMin && rhrRef <= vMax
+          ? `<line x1="${padL}" y1="${yOf(rhrRef).toFixed(1)}" x2="${w - padR}" y2="${yOf(rhrRef).toFixed(1)}" class="chart-target-line"></line>
+             <text x="${padL + 6}" y="${(yOf(rhrRef) - 5).toFixed(1)}" text-anchor="start" class="chart-axis-text" fill="#35d6be">静息基线 ${Math.round(rhrRef)} bpm</text>`
+          : "";
+
+      const yTicks = [vMin, Math.round((vMin + vMax) / 2), vMax];
+      const xTicks = [tMin, Math.round((tMin + tMax) / 2), tMax];
+
+      hrBox.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="svg-full">
+          <defs>
+            <linearGradient id="hrAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#ff8f66" stop-opacity="0.32" />
+              <stop offset="100%" stop-color="#54c7fc" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          ${yTicks
+            .map(
+              (v) => `
+              <line x1="${padL}" y1="${yOf(v).toFixed(1)}" x2="${w - padR}" y2="${yOf(v).toFixed(1)}" class="chart-grid-line"></line>
+              <text x="${padL - 6}" y="${(yOf(v) + 3.5).toFixed(1)}" text-anchor="end" class="chart-axis-text">${v}</text>`,
+            )
+            .join("")}
+          ${sleepBands}
+          ${rhrLine}
+          <path d="${areaD}" fill="url(#hrAreaGrad)"></path>
+          <path d="${pathD}" fill="none" stroke="#ff8f66" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"></path>
+          ${series
+            .map(
+              (p) =>
+                `<circle cx="${xOf(p.t).toFixed(1)}" cy="${yOf(p.v).toFixed(1)}" r="3.2" fill="#ffb08f" fill-opacity="0.85" data-tip="${escapeHtml(formatDateTime(p.t))} · 心率 ${p.v} bpm"></circle>`,
+            )
+            .join("")}
+          ${xTicks
+            .map(
+              (t, idx) =>
+                `<text x="${xOf(t).toFixed(1)}" y="${h - 6}" text-anchor="${idx === 0 ? "start" : idx === 2 ? "end" : "middle"}" class="chart-axis-text">${escapeHtml(formatDateTime(t))}</text>`,
+            )
+            .join("")}
+        </svg>`;
+    }
+  }
+
+  // 3. Chart B: 48h Hourly Steps & Active Energy Cadence
+  const actBox = $("#activity-hourly-chart");
+  if (actBox) {
+    const hours = (health.hourlyActivitySeries || []).slice(-36);
+    if (!hours.length) {
+      actBox.innerHTML = `<div class="chart-empty-state">暂无逐小时步数或活动能量样本。<br/>在快捷指令中添加 Steps / Active Energy（建议 Group by: Hour）即可查看全天活跃节奏。</div>`;
+    } else {
+      const w = 560;
+      const h = 236;
+      const padL = 42;
+      const padR = 14;
+      const padT = 18;
+      const padB = 28;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const maxSteps = Math.max(500, ...hours.map((r) => r.steps || 0));
+      const maxEnergy = Math.max(60, ...hours.map((r) => r.activeEnergy || 0));
+      const stepW = plotW / Math.max(1, hours.length);
+      const barW = Math.max(4, Math.min(14, stepW * 0.64));
+      const ySteps = (v) => padT + plotH - (v / maxSteps) * plotH;
+      const yEnergy = (v) => padT + plotH - (v / maxEnergy) * plotH;
+
+      const bars = hours
+        .map((row, idx) => {
+          const x = padL + idx * stepW + (stepW - barW) / 2;
+          const bh = Math.max(row.steps > 0 ? 2 : 0, (row.steps / maxSteps) * plotH);
+          const tip = `${formatDateTime(row.t)} · 步数 ${row.steps} 步${row.activeEnergy ? ` · 活动能量 ${row.activeEnergy} kcal` : ""}`;
+          return `<rect x="${x.toFixed(1)}" y="${(padT + plotH - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="rgba(53, 214, 190, 0.78)" data-tip="${escapeHtml(tip)}"></rect>`;
+        })
+        .join("");
+
+      const hasEnergy = hours.some((r) => r.activeEnergy > 0);
+      const energyPath = hasEnergy
+        ? `<path d="${hours
+            .map((r, idx) => {
+              const cx = padL + idx * stepW + stepW / 2;
+              return `${idx === 0 ? "M" : "L"}${cx.toFixed(1)} ${yEnergy(r.activeEnergy || 0).toFixed(1)}`;
+            })
+            .join(" ")}" fill="none" stroke="#f7a83b" stroke-width="2" stroke-linejoin="round"></path>`
+        : "";
+
+      const xLabels = [0, Math.floor(hours.length / 2), hours.length - 1]
+        .filter((v, i, arr) => arr.indexOf(v) === i)
+        .map((idx) => {
+          const cx = padL + idx * stepW + stepW / 2;
+          return `<text x="${cx.toFixed(1)}" y="${h - 6}" text-anchor="${idx === 0 ? "start" : idx === hours.length - 1 ? "end" : "middle"}" class="chart-axis-text">${escapeHtml(formatTimeOnly(hours[idx].t))}</text>`;
+        })
+        .join("");
+
+      actBox.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="svg-full">
+          ${[0, Math.round(maxSteps / 2), maxSteps]
+            .map(
+              (v) => `
+              <line x1="${padL}" y1="${ySteps(v).toFixed(1)}" x2="${w - padR}" y2="${ySteps(v).toFixed(1)}" class="chart-grid-line"></line>
+              <text x="${padL - 6}" y="${(ySteps(v) + 3.5).toFixed(1)}" text-anchor="end" class="chart-axis-text">${v}</text>`,
+            )
+            .join("")}
+          ${bars}
+          ${energyPath}
+          ${xLabels}
+        </svg>`;
+    }
+  }
+
+  // 4. Chart C: Multi-Day Heart Rate Envelope (Min-Avg-Max) + Resting HR
+  const rhrBox = $("#rhr-range-chart");
+  if (rhrBox) {
+    const hrDays = dailyHealth.filter((d) => Number.isFinite(d.avgHeartRate) || Number.isFinite(d.restingHeartRate)).slice(-14);
+    if (!hrDays.length) {
+      rhrBox.innerHTML = `<div class="chart-empty-state">暂无多日心率区间数据。</div>`;
+    } else {
+      const w = 340;
+      const h = 210;
+      const padL = 32;
+      const padR = 12;
+      const padT = 16;
+      const padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const allVals = hrDays.flatMap((d) => [d.minHeartRate, d.maxHeartRate, d.avgHeartRate, d.restingHeartRate].filter(Number.isFinite));
+      const vMin = Math.max(35, Math.floor((Math.min(...allVals) - 6) / 10) * 10);
+      const vMax = Math.min(200, Math.ceil((Math.max(...allVals) + 6) / 10) * 10);
+      const yOf = (v) => padT + plotH - ((v - vMin) / Math.max(1, vMax - vMin)) * plotH;
+      const stepW = plotW / Math.max(1, hrDays.length);
+
+      const capsules = hrDays
+        .map((d, i) => {
+          const cx = padL + i * stepW + stepW / 2;
+          const lo = d.minHeartRate ?? d.avgHeartRate;
+          const hi = d.maxHeartRate ?? d.avgHeartRate;
+          const tip = `${d.date} · 均 ${d.avgHeartRate ?? "--"} / 低 ${d.minHeartRate ?? "--"} / 高 ${d.maxHeartRate ?? "--"} bpm${d.restingHeartRate ? ` · 静息 ${d.restingHeartRate}` : ""}`;
+          let parts = "";
+          if (Number.isFinite(lo) && Number.isFinite(hi)) {
+            const yTop = yOf(hi);
+            const yBot = yOf(lo);
+            parts += `<rect x="${(cx - 4).toFixed(1)}" y="${yTop.toFixed(1)}" width="8" height="${Math.max(4, yBot - yTop).toFixed(1)}" rx="4" fill="rgba(255, 143, 102, 0.36)" stroke="rgba(255, 143, 102, 0.72)" stroke-width="1" data-tip="${escapeHtml(tip)}"></rect>`;
+          }
+          if (Number.isFinite(d.avgHeartRate)) {
+            parts += `<circle cx="${cx.toFixed(1)}" cy="${yOf(d.avgHeartRate).toFixed(1)}" r="3.2" fill="#54c7fc" data-tip="${escapeHtml(tip)}"></circle>`;
+          }
+          return parts;
+        })
+        .join("");
+
+      const rhrPts = hrDays
+        .map((d, i) => (Number.isFinite(d.restingHeartRate) ? [padL + i * stepW + stepW / 2, yOf(d.restingHeartRate), d] : null))
+        .filter(Boolean);
+      const rhrPath =
+        rhrPts.length >= 2
+          ? `<path d="${rhrPts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")}" fill="none" stroke="#35d6be" stroke-width="2"></path>`
+          : "";
+      const rhrDots = rhrPts
+        .map(
+          ([x, y, d]) =>
+            `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="#35d6be" data-tip="${d.date} · 静息心率 ${d.restingHeartRate} bpm"></circle>`,
+        )
+        .join("");
+
+      rhrBox.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="svg-full">
+          ${[vMin, Math.round((vMin + vMax) / 2), vMax]
+            .map(
+              (v) => `
+              <line x1="${padL}" y1="${yOf(v).toFixed(1)}" x2="${w - padR}" y2="${yOf(v).toFixed(1)}" class="chart-grid-line"></line>
+              <text x="${padL - 5}" y="${(yOf(v) + 3.5).toFixed(1)}" text-anchor="end" class="chart-axis-text">${v}</text>`,
+            )
+            .join("")}
+          ${capsules}
+          ${rhrPath}
+          ${rhrDots}
+          <text x="${padL}" y="${h - 6}" class="chart-axis-text">${hrDays[0].date.slice(5)}</text>
+          <text x="${w - padR}" y="${h - 6}" text-anchor="end" class="chart-axis-text">${hrDays.at(-1).date.slice(5)}</text>
+        </svg>`;
+    }
+  }
+
+  // 5. Chart D: Daily Steps × Sleep Duration Dual-Axis Chart
+  const stepsBox = $("#steps-sleep-chart");
+  if (stepsBox) {
+    const actDays = dailyHealth.filter((d) => Number.isFinite(d.steps) && d.steps > 0).slice(-14);
+    if (!actDays.length) {
+      stepsBox.innerHTML = `<div class="chart-empty-state">暂无多日步数数据。<br/>同步 Steps 后将自动对照每日步数与当晚睡眠时长。</div>`;
+    } else {
+      const w = 340;
+      const h = 210;
+      const padL = 38;
+      const padR = 26;
+      const padT = 16;
+      const padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const maxSteps = Math.max(4000, ...actDays.map((d) => d.steps));
+      const maxSleep = 11;
+      const stepW = plotW / Math.max(1, actDays.length);
+      const barW = Math.max(6, Math.min(18, stepW * 0.56));
+      const yStep = (v) => padT + plotH - (v / maxSteps) * plotH;
+      const ySleep = (hv) => padT + plotH - (Math.min(maxSleep, hv) / maxSleep) * plotH;
+
+      const bars = actDays
+        .map((d, i) => {
+          const x = padL + i * stepW + (stepW - barW) / 2;
+          const bh = (d.steps / maxSteps) * plotH;
+          const sDay = sleepByDate.get(d.date);
+          const tip = `${d.date} · 步数 ${d.steps.toLocaleString()} 步${sDay ? ` · 当晚实睡 ${(sDay.asleepSec / 3600).toFixed(1)}h` : ""}`;
+          return `<rect x="${x.toFixed(1)}" y="${(padT + plotH - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="rgba(53, 214, 190, 0.52)" data-tip="${escapeHtml(tip)}"></rect>`;
+        })
+        .join("");
+
+      const sleepPts = actDays
+        .map((d, i) => {
+          const sDay = sleepByDate.get(d.date);
+          return sDay ? [padL + i * stepW + stepW / 2, ySleep(sDay.asleepSec / 3600), d, sDay] : null;
+        })
+        .filter(Boolean);
+      const sleepLine =
+        sleepPts.length >= 2
+          ? `<path d="${sleepPts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")}" fill="none" stroke="#54c7fc" stroke-width="2.2"></path>`
+          : "";
+      const sleepDots = sleepPts
+        .map(
+          ([x, y, d, sDay]) =>
+            `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="#74d6ff" data-tip="${d.date} · 实睡 ${(sDay.asleepSec / 3600).toFixed(1)}h"></circle>`,
+        )
+        .join("");
+
+      stepsBox.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="svg-full">
+          ${[0, Math.round(maxSteps / 2), maxSteps]
+            .map(
+              (v) => `
+              <line x1="${padL}" y1="${yStep(v).toFixed(1)}" x2="${w - padR}" y2="${yStep(v).toFixed(1)}" class="chart-grid-line"></line>
+              <text x="${padL - 5}" y="${(yStep(v) + 3.5).toFixed(1)}" text-anchor="end" class="chart-axis-text">${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}</text>`,
+            )
+            .join("")}
+          ${bars}
+          ${sleepLine}
+          ${sleepDots}
+          <text x="${padL}" y="${h - 6}" class="chart-axis-text">${actDays[0].date.slice(5)}</text>
+          <text x="${w - padR}" y="${h - 6}" text-anchor="end" class="chart-axis-text">${actDays.at(-1).date.slice(5)}</text>
+        </svg>`;
+    }
+  }
+
+  // 6. Chart E: Autonomic & Respiratory Vitals Band Cards (HRV / Respiratory Rate / SpO2)
+  const vitalsBox = $("#vitals-trend-chart");
+  if (vitalsBox) {
+    const items = [
+      {
+        name: "心率变异性 HRV",
+        val: rt.latestHrv?.value ?? comp.avgHrv7d,
+        unit: "ms",
+        ref: "参考 20–100 ms",
+        pct: (v) => clamp(10, 100, (v / 100) * 100),
+        color: "linear-gradient(90deg, #1f82f7, #35d6be)",
+        note: Number.isFinite(comp.avgHrv7d) ? `7 日均值 ${comp.avgHrv7d} ms` : "待快捷指令同步 HRV",
+      },
+      {
+        name: "夜间呼吸频率",
+        val: rt.latestRespiratoryRate?.value ?? comp.avgResp7d,
+        unit: "次/分",
+        ref: "参考 12–18 次/分",
+        pct: (v) => clamp(10, 100, ((v - 8) / 16) * 100),
+        color: "linear-gradient(90deg, #54c7fc, #62dcfa)",
+        note: Number.isFinite(comp.avgResp7d) ? `7 日均值 ${comp.avgResp7d} 次/分` : "待快捷指令同步 Respiratory Rate",
+      },
+      {
+        name: "血氧饱和度 SpO₂",
+        val: rt.latestBloodOxygen?.value ?? comp.avgSpo27d,
+        unit: "%",
+        ref: "参考 95–100%",
+        pct: (v) => clamp(10, 100, ((v - 88) / 12) * 100),
+        color: "linear-gradient(90deg, #35d6be, #74d6ff)",
+        note: Number.isFinite(comp.avgSpo27d) ? `7 日均值 ${comp.avgSpo27d}%` : "待快捷指令同步 Blood Oxygen",
+      },
+    ];
+
+    vitalsBox.innerHTML = `<div class="vitals-summary-list">${items
+      .map((it) => {
+        const hasVal = Number.isFinite(it.val);
+        return `
+          <div class="vital-band-card">
+            <div class="vital-band-head">
+              <span>${escapeHtml(it.name)}</span>
+              <strong class="tabular">${hasVal ? `${it.val} ${it.unit}` : "--"}</strong>
+            </div>
+            <div class="vital-meter-track">
+              <div class="vital-meter-fill" style="width:${hasVal ? it.pct(it.val).toFixed(0) : 0}%;background:${it.color}"></div>
+            </div>
+            <div class="vital-band-meta tabular">
+              <span>${escapeHtml(it.note)}</span>
+              <span>${escapeHtml(it.ref)}</span>
+            </div>
+          </div>`;
+      })
+      .join("")}</div>`;
+  }
+}
+
 function renderDetailsView(rangeData) {
   $("#timezone-line").textContent = `访问者时区：${visitorTimeZone} · 所有者时区：${dashboard.settings.ownerTimeZone}`;
   renderDetailSummaryCards(rangeData);
   renderKpiGrid(rangeData);
   renderAnalysisStudio();
+  renderBiometricsSuite(rangeData);
   renderArchitectureChart(rangeData);
   renderDriftChart(rangeData);
   renderRadarChart(rangeData);

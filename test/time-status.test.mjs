@@ -451,6 +451,12 @@ test("parseHealthIngest deduplicates and summarizes multi-metric Apple Health te
   assert.equal(summary.realtime.latestHrv.value, 58);
   assert.equal(summary.dailyHealth.length, 1);
   assert.equal(summary.dailyHealth[0].steps, 320);
+  assert.equal(summary.recentHeartRateSeries.length, 1);
+  assert.equal(summary.hourlyActivitySeries.length, 1);
+  assert.equal(summary.computed.avgHr7d, 64);
+  assert.equal(summary.computed.avgHrv7d, 58);
+  assert.equal(summary.computed.cardioDipPct, 0);
+  assert.ok(Number.isFinite(summary.computed.readinessIndex));
 
   // Per-metric top-level JSON keys (like { heart_rate: "start|end|val|bpm" }) + filtering 0-value vitals
   const perMetric = parseHealthIngest(

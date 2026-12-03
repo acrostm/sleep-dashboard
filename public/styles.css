@@ -1324,6 +1324,11 @@ button {
   color: var(--text-secondary);
 }
 
+.kpi-badge.warn {
+  background: rgba(247, 168, 59, 0.16);
+  color: var(--accent-amber);
+}
+
 .kpi-main {
   display: flex;
   align-items: baseline;
@@ -1406,6 +1411,90 @@ button {
   width: 100%;
   height: 100%;
   overflow: visible;
+}
+
+/* 全量生理与活动遥测模块 */
+.biometrics-suite {
+  display: grid;
+  gap: 16px;
+}
+
+.suite-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 4px 0;
+}
+
+.suite-section-head h3 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+.chart-empty-state {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 18px;
+  border-radius: 18px;
+  background: rgba(4, 12, 26, 0.28);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.vitals-summary-list {
+  display: grid;
+  gap: 10px;
+}
+
+.vital-band-card {
+  padding: 11px 13px;
+  border-radius: 16px;
+  background: rgba(4, 12, 26, 0.36);
+  border: 1px solid var(--glass-border-subtle);
+  display: grid;
+  gap: 6px;
+}
+
+.vital-band-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.vital-band-head strong {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.vital-band-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.vital-meter-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.vital-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 650ms var(--ease-apple);
 }
 
 /* ==========================================================================

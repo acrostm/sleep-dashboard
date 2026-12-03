@@ -546,5 +546,6 @@ npm run deploy
   - `statusAssessment`：当前在睡状态与睡眠概率（`0–100%`）、置信度、依据与有效期（默认 180 分钟，若期间有更新的睡眠 session 或快捷指令事件写入则自动让位给实时推测）；首页胶囊展示 `Muse AI · 睡眠概率 XX%`，3D 卧室小人同步联动；
   - `analyses`：`daily / weekly / monthly` 结构化 Markdown（支持任意 `## 标题` 自动分 Tab 与 `**加粗**` 排版），写入 D1 `analyses` 表并在详情看板「AI 趋势洞察图谱」立即展示（已移除旧版「↻ 更新洞察」按钮与 `/api/analyses/regenerate`）。
 - **配套 Skill**：仓库内提供 [`skills/sleep-muse-analyst/SKILL.md`](../skills/sleep-muse-analyst/SKILL.md)，已内置 `https://sleep.jiachz.com`（无 Access、无密码）。
+- **详情看板全量生理与活动可视化（`#section-biometrics`）**：`/api/dashboard` 同步返回 `health`（实时体征、48h 连续心率与逐小时活动序列、30 日每日体征、心血管夜间降幅 `cardioDipPct` 与生理就绪指数 `readinessIndex`）；详情看板新增 6 维生理算法矩阵（含步数—睡眠 Pearson 相关系数）与 5 组可视化图表（近 48h 心率曲线+睡眠叠加带、近 48h 逐小时步数与活动能量、多日心率波动区间+静息心率、步数×睡眠双轴对照、HRV/呼吸率/血氧生理仪表）。
 
 
