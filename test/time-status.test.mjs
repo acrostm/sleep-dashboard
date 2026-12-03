@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { rowToSession } from "../src/db.js";
 import { insertSessions } from "../src/index.js";
+import {
+  buildMuseContext,
+  computePeriodSnapshots,
+  mergeMuseStatusOverride,
+  normalizeMusePublishPayload,
+} from "../src/muse.js";
 import { aggregateShortcutSessions, parseShortcutSleep } from "../src/shortcut.js";
 import { inferSleepStatus } from "../src/status.js";
 import { parseLocalDateTime, sleepDateKeyForInstant } from "../src/time.js";
@@ -348,4 +354,78 @@ test("persists deduplicated shortcut stage segments and extracts them in rowToSe
     ["core", "deep", "rem"],
   );
 });
+
+test("buildMuseContext computes server metrics and normalizeMusePublishPayload validates output", async () => {
+  const now = new Date("2026-12-03T06:00:00.000Z"); // 22:00 Vancouver
+  const settings = {
+    ownerTimeZone: "America/Vancouver",
+    targetSleepMinutes: 480,
+    targetBedtime: "00:00",
+    syncIntervalMinutes: 30,
+  };
+  const sessions = [
+    {
+      id: "s1",
+      startUtc: Math.floor(Date.parse("2026-12-02T08:00:00.000Z") / 1000),
+      endUtc: Math.floor(Date.parse("2026-12-02T15:30:00.000Z") / 1000),
+      asleepSec: 7 * 3600,
+      inBedSec: 7.5 * 3600,
+      coreSec: 4 * 3600,
+      deepSec: 1.5 * 3600,
+      remSec: 1.5 * 3600,
+      awakeSec: 1800,
+      efficiency: 93.3,
+      qualityScore: 88,
+    },
+  ];
+  const ctx = await buildMuseContext({ now, settings, sessions });
+  assert.equal(ctx.recentDays.length, 1);
+  assert.equal(ctx.recentDays[0].asleepHours, 7);
+  assert.equal(ctx.periods.daily.metrics.daysWithData, 1);
+
+  const { snapshots } = await computePeriodSnapshots(sessions, settings, now);
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const normalized = normalizeMusePublishPayload(
+    {
+      model: "muse-pro",
+      statusAssessment: {
+        state: "likely_asleep",
+        sleepProbability: 78,
+        validMinutes: 120,
+        reasons: ["已接近习惯入睡窗口"],
+      },
+      analyses: {
+        daily: {
+          summary: "实睡 7.0 小时，效率 93.3%。",
+          bodyMd: "## 结论\n- 实睡 7.0 小时\n## 数据限制\n- 非医疗诊断",
+        },
+      },
+    },
+    { nowSec, snapshots },
+  );
+
+  assert.equal(normalized.statusAssessment.state, "likely_asleep");
+  assert.equal(normalized.statusAssessment.sleepProbability, 78);
+  assert.equal(normalized.analyses.length, 1);
+  assert.equal(normalized.analyses[0].model, "muse-pro");
+
+  // Active Muse status overrides deterministic status until expired or superseded by newer data
+  const merged = mergeMuseStatusOverride(ctx.deterministicStatus, normalized.statusAssessment, {
+    nowSec: nowSec + 600,
+    latestSessionEndUtc: sessions[0].endUtc,
+    latestEventAt: 0,
+  });
+  assert.equal(merged.state, "likely_asleep");
+  assert.equal(merged.sleepProbability, 78);
+  assert.equal(merged.aiSource, "muse-pro");
+
+  // Newer event supersedes Muse override
+  const superseded = mergeMuseStatusOverride(ctx.deterministicStatus, normalized.statusAssessment, {
+    nowSec: nowSec + 600,
+    latestSessionEndUtc: sessions[0].endUtc,
+    latestEventAt: nowSec + 300,
+  });
+  assert.equal(superseded.aiSource, undefined);
+});
+
 

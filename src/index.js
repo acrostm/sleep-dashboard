@@ -5,10 +5,18 @@ import {
   getLatestSleepEvent,
   getLatestSync,
   getRecentSleepEvents,
+  getSettingValue,
   getSessions,
   getSettings,
   setSetting,
 } from "./db.js";
+import {
+  MUSE_STATUS_SETTING_KEY,
+  buildMuseContext,
+  computePeriodSnapshots,
+  mergeMuseStatusOverride,
+  normalizeMusePublishPayload,
+} from "./muse.js";
 import { aggregateShortcutSessions, parseShortcutSleep } from "./shortcut.js";
 import { inferSleepStatus } from "./status.js";
 import { isValidTimeZone } from "./time.js";
@@ -109,6 +117,8 @@ async function handleEventSetup(request, env) {
   return json({
     endpoint: `${url.origin}/api/ingest/event`,
     shortcutEndpoint: `${url.origin}/api/ingest/shortcut`,
+    museContextEndpoint: `${url.origin}/api/ingest/muse/context`,
+    musePublishEndpoint: `${url.origin}/api/ingest/muse/publish`,
     authorization: `Bearer ${env.EVENT_TOKEN || env.INGEST_TOKEN || ""}`,
     events: [...EVENT_TYPES],
   });
@@ -387,6 +397,95 @@ async function handleShortcutIngest(request, env, ctx) {
   return json({ ok: true, samples: samples.length, sessions: sessions.length, inserted, skipped });
 }
 
+async function handleMuseContext(request, env) {
+  if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
+  const now = new Date();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const sinceUtc = nowSec - 130 * 24 * 60 * 60;
+  const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
+  const [sessions, sync, settings, latestEvent, events] = await Promise.all([
+    getSessions(env, { sinceUtc, limit: 3000 }),
+    getLatestSync(env),
+    getSettings(env),
+    getLatestSleepEvent(env),
+    getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
+  ]);
+
+  const context = await buildMuseContext({
+    now,
+    settings,
+    sessions,
+    sync,
+    events,
+    latestEvent,
+  });
+  return json(context);
+}
+
+async function handleMusePublish(request, env) {
+  if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return json({ error: "Expected JSON body" }, 400);
+  }
+
+  const now = new Date();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const sinceUtc = nowSec - 130 * 24 * 60 * 60;
+  const [settings, sessions] = await Promise.all([
+    getSettings(env),
+    getSessions(env, { sinceUtc, limit: 3000 }),
+  ]);
+  const { snapshots } = await computePeriodSnapshots(sessions, settings, now);
+  const { statusAssessment, analyses } = normalizeMusePublishPayload(body, { nowSec, snapshots });
+
+  if (!statusAssessment && !analyses.length) {
+    return json({ error: "Provide statusAssessment and/or analyses" }, 400);
+  }
+
+  if (statusAssessment) {
+    await setSetting(env, MUSE_STATUS_SETTING_KEY, JSON.stringify(statusAssessment));
+  }
+
+  for (const item of analyses) {
+    await env.DB.prepare(
+      `INSERT INTO analyses(
+         period_type, period_start_utc, period_end_utc, generated_at,
+         model, title, summary, body_md, metrics_json, metrics_hash
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(period_type, period_start_utc, period_end_utc) DO UPDATE SET
+         generated_at = excluded.generated_at,
+         model = excluded.model,
+         title = excluded.title,
+         summary = excluded.summary,
+         body_md = excluded.body_md,
+         metrics_json = excluded.metrics_json,
+         metrics_hash = excluded.metrics_hash`,
+    )
+      .bind(
+        item.periodType,
+        item.periodStartUtc,
+        item.periodEndUtc,
+        item.generatedAt,
+        item.model,
+        item.title,
+        item.summary,
+        item.bodyMd,
+        item.metricsJson,
+        item.metricsHash,
+      )
+      .run();
+  }
+
+  return json({
+    ok: true,
+    statusUpdated: Boolean(statusAssessment),
+    sleepProbability: statusAssessment?.sleepProbability ?? null,
+    expiresAt: statusAssessment?.expiresAt ?? null,
+    updatedAnalyses: analyses.map((a) => a.periodType),
+  });
+}
+
 async function handleDashboard(request, env) {
   if (!(await isLoggedIn(request, env))) return json({ error: "Unauthorized" }, 401);
   const url = new URL(request.url);
@@ -396,15 +495,40 @@ async function handleDashboard(request, env) {
   const sinceUtc = nowSec - days * 24 * 60 * 60;
   const statusSinceUtc = nowSec - 45 * 24 * 60 * 60;
   const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
-  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events] = await Promise.all([
-    getSessions(env, { sinceUtc, limit: 2000 }),
-    getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
-    getLatestSync(env),
-    getLatestAnalyses(env),
-    getSettings(env),
-    getLatestSleepEvent(env),
-    getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
-  ]);
+  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events, rawMuseStatus] =
+    await Promise.all([
+      getSessions(env, { sinceUtc, limit: 2000 }),
+      getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
+      getLatestSync(env),
+      getLatestAnalyses(env),
+      getSettings(env),
+      getLatestSleepEvent(env),
+      getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
+      getSettingValue(env, MUSE_STATUS_SETTING_KEY),
+    ]);
+
+  let museStatus = null;
+  if (rawMuseStatus) {
+    try {
+      museStatus = JSON.parse(rawMuseStatus);
+    } catch {}
+  }
+
+  const deterministicStatus = inferSleepStatus({
+    now,
+    sessions: statusSessions,
+    sync,
+    ownerTimeZone: settings.ownerTimeZone,
+    event: latestEvent,
+  });
+  const latestSessionEndUtc = statusSessions.length
+    ? Math.max(...statusSessions.map((s) => s.endUtc || 0))
+    : 0;
+  const status = mergeMuseStatusOverride(deterministicStatus, museStatus, {
+    nowSec,
+    latestSessionEndUtc,
+    latestEventAt: latestEvent?.occurredAt || 0,
+  });
 
   return json({
     generatedAt: now.toISOString(),
@@ -418,13 +542,7 @@ async function handleDashboard(request, env) {
     sync,
     analyses,
     settings,
-    status: inferSleepStatus({
-      now,
-      sessions: statusSessions,
-      sync,
-      ownerTimeZone: settings.ownerTimeZone,
-      event: latestEvent,
-    }),
+    status,
   });
 }
 
@@ -441,7 +559,8 @@ export default {
             ingestToken: Boolean(env.INGEST_TOKEN),
             eventToken: Boolean(env.EVENT_TOKEN),
             database: Boolean(env.DB),
-            ai: Boolean(env.AI),
+            ai: env.ENABLE_WORKERS_AI === "true" && Boolean(env.AI),
+            museApi: Boolean(env.EVENT_TOKEN || env.INGEST_TOKEN),
           },
         });
       }
@@ -459,6 +578,12 @@ export default {
         }
         if (url.pathname === "/api/ingest/event" && request.method === "POST") {
           return handleEventIngest(request, env);
+        }
+        if (url.pathname === "/api/ingest/muse/context" && request.method === "GET") {
+          return handleMuseContext(request, env);
+        }
+        if (url.pathname === "/api/ingest/muse/publish" && request.method === "POST") {
+          return handleMusePublish(request, env);
         }
         if (url.pathname === "/api/event-setup" && request.method === "GET") {
           return handleEventSetup(request, env);

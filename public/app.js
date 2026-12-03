@@ -620,7 +620,11 @@ function renderHomeStage(rangeData) {
   $("#owner-tz-badge").textContent = ownerZone;
   $("#status-label").textContent = status.label;
   $("#mini-status-text").textContent = `${status.label} · ${confPct}%`;
-  $("#status-confidence").textContent = `置信度 ${confPct}%`;
+  if (status.aiSource && Number.isFinite(status.sleepProbability)) {
+    $("#status-confidence").textContent = `Muse AI · 睡眠概率 ${Math.round(status.sleepProbability)}%`;
+  } else {
+    $("#status-confidence").textContent = `置信度 ${confPct}%`;
+  }
   $("#sync-freshness").textContent = status.freshness;
   if ($("#sync-freshness-pop")) $("#sync-freshness-pop").textContent = status.freshness;
   $("#sync-detail-mini").textContent = syncSummaryText(dashboard.sync);
@@ -2113,6 +2117,8 @@ $("#event-setup-button")?.addEventListener("click", async () => {
     ["Authorization Header", setup.authorization],
     ["请求体 JSON 示例", sampleBody],
     ["睡/醒事件接口 (可选 POST)", setup.endpoint],
+    ["Muse 读取睡眠数据 (GET)", setup.museContextEndpoint || `${location.origin}/api/ingest/muse/context`],
+    ["Muse 写回 AI 分析 (POST)", setup.musePublishEndpoint || `${location.origin}/api/ingest/muse/publish`],
   ];
   box.innerHTML = rows
     .map(
