@@ -540,10 +540,11 @@ npm run deploy
 ## 22. 外部大模型（Muse）分析接口与 Workers AI 零费用默认策略（2026-12-02）
 
 - **Workers AI 默认关闭**：`wrangler.jsonc` 默认配置 `ENABLE_WORKERS_AI="false"`，`src/analysis.js` 仅在无外部模型写入且明确开启时才调用 Workers AI；默认使用纯本地 `deterministic-fallback`（0 费用）。
-- **Muse 读取上下文**：`GET /api/ingest/muse/context`（Bearer 鉴权复用 `EVENT_TOKEN` / `INGEST_TOKEN`），返回服务端确定性计算的 `deterministicStatus`、最近 14 天摘要 `recentDays`、`recentEvents`、`sync` 及 `daily / weekly / monthly` 周期指标与基线对比。
+- **Muse 读取上下文**：`GET /api/ingest/muse/context`（Bearer 鉴权复用 `EVENT_TOKEN` / `INGEST_TOKEN`），返回服务端确定性计算的 `deterministicStatus`、`timingSignals`、`healthSignals`（实时心率/HRV/静息心率/步数/血氧/呼吸频率/锻炼 + 近 14 天汇总）、最近 14 天睡眠摘要 `recentDays`、`recentEvents`、`sync` 及 `daily / weekly / monthly` 周期指标与基线对比。
+- **全量健康数据写入**：`POST /api/ingest/health`（Bearer 鉴权，亦可在 `POST /api/ingest/shortcut` 请求体中附带 `health` 字段），支持 JSON 数组或 `类型|开始ISO|结束ISO|数值|单位` 文本行，自动归一化中英文指标名并按 `(metric_type, start_utc, end_utc)` 去重写入 D1 `health_samples` 表（migration `0004_health_samples.sql`）。
 - **Muse 写回研判与洞察**：`POST /api/ingest/muse/publish`（Bearer 鉴权），支持同时写回：
   - `statusAssessment`：当前在睡状态与睡眠概率（`0–100%`）、置信度、依据与有效期（默认 180 分钟，若期间有更新的睡眠 session 或快捷指令事件写入则自动让位给实时推测）；首页胶囊展示 `Muse AI · 睡眠概率 XX%`，3D 卧室小人同步联动；
-  - `analyses`：`daily / weekly / monthly` 结构化 Markdown（`## 结论 / ## 趋势 / ## 异常 / ## 建议 / ## 数据限制`），写入 D1 `analyses` 表并在详情看板「AI 趋势洞察图谱」立即展示。
-- **配套 Skill**：仓库内提供 [`skills/sleep-muse-analyst/SKILL.md`](../skills/sleep-muse-analyst/SKILL.md)，可供手机/Mac 端 Muse 直接学习并在对话触发时自动完成「拉取 → 分析 → 写回 → 汇报」闭环。
+  - `analyses`：`daily / weekly / monthly` 结构化 Markdown（支持任意 `## 标题` 自动分 Tab 与 `**加粗**` 排版），写入 D1 `analyses` 表并在详情看板「AI 趋势洞察图谱」立即展示（已移除旧版「↻ 更新洞察」按钮与 `/api/analyses/regenerate`）。
+- **配套 Skill**：仓库内提供 [`skills/sleep-muse-analyst/SKILL.md`](../skills/sleep-muse-analyst/SKILL.md)，已内置 `https://sleep.jiachz.com`（无 Access、无密码）。
 
 

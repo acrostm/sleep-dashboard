@@ -66,6 +66,20 @@ const SCHEMA_STATEMENTS = [
     count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS health_samples (
+    id TEXT PRIMARY KEY,
+    metric_type TEXT NOT NULL,
+    start_utc INTEGER NOT NULL,
+    end_utc INTEGER NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT,
+    source TEXT,
+    source_timezone TEXT,
+    raw_json TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_health_samples_type_start ON health_samples(metric_type, start_utc DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_health_samples_start ON health_samples(start_utc DESC)",
 ];
 
 let schemaPromise;
@@ -243,6 +257,61 @@ export async function getLatestAnalyses(env) {
     summary: row.summary,
     bodyMd: row.body_md,
     metrics: safeJsonParse(row.metrics_json),
+  }));
+}
+
+export async function upsertHealthSamples(env, samples, now = Math.floor(Date.now() / 1000)) {
+  if (!samples || !samples.length) return 0;
+  const statements = samples.map((s) =>
+    env.DB.prepare(
+      `INSERT INTO health_samples(
+         id, metric_type, start_utc, end_utc, value, unit, source, source_timezone, raw_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         value = excluded.value,
+         unit = COALESCE(excluded.unit, health_samples.unit),
+         source = COALESCE(excluded.source, health_samples.source),
+         source_timezone = COALESCE(excluded.source_timezone, health_samples.source_timezone),
+         raw_json = excluded.raw_json,
+         updated_at = excluded.updated_at`,
+    ).bind(
+      s.id,
+      s.metricType,
+      s.startUtc,
+      s.endUtc,
+      s.value,
+      s.unit || null,
+      s.source || "shortcuts",
+      s.sourceTimezone || null,
+      s.rawJson || null,
+      now,
+    ),
+  );
+  for (let i = 0; i < statements.length; i += 50) {
+    await env.DB.batch(statements.slice(i, i + 50));
+  }
+  return samples.length;
+}
+
+export async function getHealthSamples(env, { sinceUtc = 0, limit = 5000 } = {}) {
+  const result = await env.DB.prepare(
+    `SELECT id, metric_type, start_utc, end_utc, value, unit, source, source_timezone
+     FROM health_samples
+     WHERE end_utc >= ?
+     ORDER BY start_utc ASC
+     LIMIT ?`,
+  )
+    .bind(sinceUtc, limit)
+    .all();
+  return (result.results || []).map((row) => ({
+    id: row.id,
+    metricType: row.metric_type,
+    startUtc: row.start_utc,
+    endUtc: row.end_utc,
+    value: row.value,
+    unit: row.unit,
+    source: row.source,
+    sourceTimezone: row.source_timezone,
   }));
 }
 

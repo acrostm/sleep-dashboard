@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { rowToSession } from "../src/db.js";
+import { parseHealthIngest, summarizeHealthSignals } from "../src/health.js";
 import { insertSessions } from "../src/index.js";
 import {
   buildMuseContext,
@@ -427,5 +428,30 @@ test("buildMuseContext computes server metrics and normalizeMusePublishPayload v
   });
   assert.equal(superseded.aiSource, undefined);
 });
+
+test("parseHealthIngest deduplicates and summarizes multi-metric Apple Health telemetry", () => {
+  const payload = {
+    health: [
+      "心率|2026-12-02T19:20:00-08:00|2026-12-02T19:20:00-08:00|64|bpm",
+      "heart_rate|2026-12-02T19:20:00-08:00|2026-12-02T19:20:00-08:00|64|bpm",
+      "步数|2026-12-02T19:00:00-08:00|2026-12-02T19:25:00-08:00|320|count",
+      "心率变异性|2026-12-02T07:10:00-08:00|2026-12-02T07:10:00-08:00|58|ms",
+    ].join("\n"),
+  };
+  const samples = parseHealthIngest(payload, { fallbackTimeZone: "America/Vancouver" });
+  assert.equal(samples.length, 3); // duplicate heart_rate collapsed by id
+
+  const summary = summarizeHealthSignals(samples, {
+    now: new Date("2026-12-03T03:30:00.000Z"), // 19:30 Vancouver
+    ownerTimeZone: "America/Vancouver",
+  });
+  assert.equal(summary.totalSamples, 3);
+  assert.equal(summary.realtime.stepsLast1h, 320);
+  assert.equal(summary.realtime.latestHeartRate.value, 64);
+  assert.equal(summary.realtime.latestHrv.value, 58);
+  assert.equal(summary.dailyHealth.length, 1);
+  assert.equal(summary.dailyHealth[0].steps, 320);
+});
+
 
 

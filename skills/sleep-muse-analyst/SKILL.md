@@ -29,19 +29,21 @@ Key fields returned:
 - `deterministicStatus`: heuristic baseline (`state`, `label`, `confidence`, `reasons`, `habitualWindow`, `latestSession`, `latestEvent`, `freshness`).
 - `recentEvents`: recent iPhone Shortcut events (`bedtime_start`, `wake_up`, `sleep_focus_on`, `charging_on`, etc.).
 - `recentDays`: last 14 sleep days (`date`, `asleepHours`, `inBedHours`, `efficiency`, `qualityScore`, `deepMinutes`, `remMinutes`, `coreMinutes`, `awakeMinutes`, `mainOnsetLocal`, `mainWakeLocal`, `sessions`).
+- `healthSignals`: full Apple Health telemetry synced from iPhone (`realtime` with `stepsLast1h`, `stepsLast3h`, `stepsToday`, `latestHeartRate`, `hrAvgLast2h`, `hrMinLast2h`, `latestRestingHr`, `latestHrv`, `latestRespiratoryRate`, `latestBloodOxygen`, `latestWristTemp`, `lastWorkout`; plus `dailyHealth` 14-day table for correlating daytime activity/HRV/exercise with sleep quality).
 - `periods`: server-computed `daily` (1d), `weekly` (7d), and `monthly` (30d) summaries with `metrics` and `baseline` comparison.
 
 ---
 
 ## Step 2: Multi-Factor Sleep Probability Inference (`statusAssessment`)
 
-Use your full reasoning capability across **5 complementary criteria** (instead of relying on a single rule):
+Use your full reasoning capability across **6 complementary criteria** (instead of relying on a single rule):
 
 1. **Circadian Window & Regularity**: Compare `timingSignals.localClock` with `habitualWindow` and `weeklyAvgOnset` / `weeklyAvgWake`. Factor in `weeklyOnsetStdMinutes` (if std is small, e.g. <30m, bedtime is highly predictable; if large, be more nuanced).
 2. **Homeostatic Sleep Drive (Time Awake + Sleep Debt)**: Check `hoursSinceLastSessionEnd` and `recent3DayDebtHours`. After 15–17+ hours awake or accumulated sleep debt, probability of falling asleep early rises; right after an 8h+ recovery sleep or daytime nap, probability of sleeping soon drops.
 3. **Shortcut Event Chain**: Inspect `recentEvents` (`bedtime_start`, `sleep_focus_on`, `wake_up`, `charging_on`) and `minutesSinceLastEvent`. Recent `bedtime_start` / `sleep_focus_on` without a later `wake_up` strongly raises sleep probability; a recent `wake_up` resets it.
 4. **Session Continuation vs Completion**: Check `latestSession` end time—did a sleep session just end (`just_woke`), or has there been no sync during the middle of the night because iPhone is locked/idle while sleeping?
 5. **Data Freshness Calibration**: Weigh `hoursSinceLastSync` into `confidence` (never claim 95%+ certainty if data is >12h stale; explain the uncertainty transparently).
+6. **Physiological & Activity Telemetry (`healthSignals.realtime`)**: When available, use real-time physiology as high-weight evidence—e.g. `stepsLast1h === 0` + `latestHeartRate` dropping near `latestRestingHr` + elevated `latestHrv` strongly confirms sleep; active steps (`stepsLast1h > 20`) or elevated heart rate / recent workout strongly confirms awake.
 
 Output:
 - `state`: `"asleep"` | `"likely_asleep"` | `"awake"` | `"just_woke"`

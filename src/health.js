@@ -1,0 +1,284 @@
+import { dateKeyInTimeZone, parseLocalDateTime } from "./time.js";
+
+const METRIC_ALIASES = new Map([
+  ["heart_rate", "heart_rate"],
+  ["heart rate", "heart_rate"],
+  ["heartrate", "heart_rate"],
+  ["hr", "heart_rate"],
+  ["心率", "heart_rate"],
+  ["resting_heart_rate", "resting_heart_rate"],
+  ["resting heart rate", "resting_heart_rate"],
+  ["rhr", "resting_heart_rate"],
+  ["静息心率", "resting_heart_rate"],
+  ["hrv", "hrv"],
+  ["heart_rate_variability", "hrv"],
+  ["heart rate variability", "hrv"],
+  ["heart rate variability sdnn", "hrv"],
+  ["sdnn", "hrv"],
+  ["心率变异性", "hrv"],
+  ["steps", "steps"],
+  ["step_count", "steps"],
+  ["step count", "steps"],
+  ["步数", "steps"],
+  ["active_energy", "active_energy"],
+  ["active energy", "active_energy"],
+  ["active_calories", "active_energy"],
+  ["活动能量", "active_energy"],
+  ["动态能量", "active_energy"],
+  ["basal_energy", "basal_energy"],
+  ["resting_energy", "basal_energy"],
+  ["静息能量", "basal_energy"],
+  ["respiratory_rate", "respiratory_rate"],
+  ["respiratory rate", "respiratory_rate"],
+  ["呼吸频率", "respiratory_rate"],
+  ["呼吸速率", "respiratory_rate"],
+  ["blood_oxygen", "blood_oxygen"],
+  ["blood oxygen", "blood_oxygen"],
+  ["oxygen_saturation", "blood_oxygen"],
+  ["spo2", "blood_oxygen"],
+  ["血氧", "blood_oxygen"],
+  ["血氧饱和度", "blood_oxygen"],
+  ["wrist_temperature", "wrist_temperature"],
+  ["sleeping_wrist_temperature", "wrist_temperature"],
+  ["手腕温度", "wrist_temperature"],
+  ["body_temperature", "body_temperature"],
+  ["体温", "body_temperature"],
+  ["workout", "workout"],
+  ["workouts", "workout"],
+  ["exercise", "workout"],
+  ["exercise_time", "workout"],
+  ["锻炼", "workout"],
+  ["体能训练", "workout"],
+  ["stand_hours", "stand_hours"],
+  ["stand", "stand_hours"],
+  ["站立", "stand_hours"],
+  ["mindful_minutes", "mindful_minutes"],
+  ["mindfulness", "mindful_minutes"],
+  ["正念", "mindful_minutes"],
+]);
+
+export function normalizeMetricType(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  if (METRIC_ALIASES.has(cleaned)) return METRIC_ALIASES.get(cleaned);
+  const snake = cleaned
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return METRIC_ALIASES.get(snake) || snake.slice(0, 64) || null;
+}
+
+function parseTimestampUtc(value, fallbackTimeZone = "UTC") {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.floor(value > 1e11 ? value / 1000 : value);
+  }
+  const text = String(value).trim();
+  if (!text) return null;
+  if (/^\d{10,13}$/.test(text)) {
+    const n = Number(text);
+    return Math.floor(n > 1e11 ? n / 1000 : n);
+  }
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(text)) {
+    const ms = Date.parse(text);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+  const local = parseLocalDateTime(text, fallbackTimeZone);
+  if (local) return Math.floor(local.getTime() / 1000);
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+function normalizeSample(item, fallbackTimeZone) {
+  if (!item || typeof item !== "object") return null;
+  const metricType = normalizeMetricType(item.metricType ?? item.type ?? item.metric ?? item.name);
+  if (!metricType) return null;
+
+  const tz = item.timezone || item.sourceTimezone || fallbackTimeZone || "UTC";
+  const startUtc = parseTimestampUtc(item.startUtc ?? item.start ?? item.date ?? item.timestamp, tz);
+  const endRaw = item.endUtc ?? item.end;
+  const endUtc = endRaw ? parseTimestampUtc(endRaw, tz) : startUtc;
+  const value = Number(item.value ?? item.val ?? item.quantity);
+
+  if (!startUtc || !endUtc || endUtc < startUtc || !Number.isFinite(value)) return null;
+
+  return {
+    id: `${metricType}:${startUtc}:${endUtc}`,
+    metricType,
+    startUtc,
+    endUtc,
+    value,
+    unit: item.unit ? String(item.unit).trim().slice(0, 32) : null,
+    source: item.source ? String(item.source).trim().slice(0, 80) : "shortcuts",
+    sourceTimezone: tz ? String(tz).slice(0, 80) : null,
+    rawJson: JSON.stringify(item).slice(0, 1500),
+  };
+}
+
+export function parseHealthIngest(payload, { fallbackTimeZone = "UTC" } = {}) {
+  const dedup = new Map();
+
+  const pushItem = (item) => {
+    const norm = normalizeSample(item, fallbackTimeZone);
+    if (norm) dedup.set(norm.id, norm);
+  };
+
+  const parseLines = (text) => {
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.split("|").map((p) => p.trim());
+      if (parts.length === 3) {
+        // type|timestamp|value
+        pushItem({ type: parts[0], start: parts[1], end: parts[1], value: parts[2] });
+      } else if (parts.length >= 4) {
+        // type|start|end|value|unit?|source?
+        pushItem({
+          type: parts[0],
+          start: parts[1],
+          end: parts[2] || parts[1],
+          value: parts[3],
+          unit: parts[4] || null,
+          source: parts[5] || "shortcuts",
+        });
+      }
+    }
+  };
+
+  if (typeof payload === "string") {
+    const trimmed = payload.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        return parseHealthIngest(JSON.parse(trimmed), { fallbackTimeZone });
+      } catch {}
+    }
+    parseLines(trimmed);
+    return [...dedup.values()];
+  }
+
+  if (Array.isArray(payload)) {
+    for (const item of payload) pushItem(item);
+    return [...dedup.values()];
+  }
+
+  if (payload && typeof payload === "object") {
+    const arr = payload.metrics || payload.samples || payload.items || payload.healthSamples;
+    if (Array.isArray(arr)) {
+      for (const item of arr) pushItem(item);
+    }
+    const text = payload.text ?? payload.health ?? payload.samplesText;
+    if (typeof text === "string") {
+      parseLines(text);
+    }
+  }
+
+  return [...dedup.values()];
+}
+
+function round(value, digits = 1) {
+  if (!Number.isFinite(value)) return null;
+  const f = 10 ** digits;
+  return Math.round(value * f) / f;
+}
+
+export function summarizeHealthSignals(samples, { now = new Date(), ownerTimeZone = "UTC" } = {}) {
+  if (!samples || !samples.length) {
+    return {
+      totalSamples: 0,
+      availableTypes: [],
+      realtime: null,
+      dailyHealth: [],
+    };
+  }
+
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const todayKey = dateKeyInTimeZone(now, ownerTimeZone);
+  const availableTypes = [...new Set(samples.map((s) => s.metricType))].sort();
+
+  const byType = new Map();
+  for (const s of samples) {
+    if (!byType.has(s.metricType)) byType.set(s.metricType, []);
+    byType.get(s.metricType).push(s);
+  }
+  for (const list of byType.values()) {
+    list.sort((a, b) => a.endUtc - b.endUtc);
+  }
+
+  const latestOf = (type) => {
+    const item = byType.get(type)?.at(-1);
+    if (!item) return null;
+    return {
+      value: round(item.value, 2),
+      unit: item.unit,
+      atUtc: new Date(item.endUtc * 1000).toISOString(),
+      minutesAgo: Math.max(0, Math.round((nowSec - item.endUtc) / 60)),
+    };
+  };
+
+  const sumSince = (type, sinceSec) =>
+    (byType.get(type) || [])
+      .filter((s) => s.endUtc >= sinceSec)
+      .reduce((acc, s) => acc + s.value, 0);
+
+  const hrRecent2h = (byType.get("heart_rate") || []).filter((s) => s.endUtc >= nowSec - 7200);
+  const stepsToday = (byType.get("steps") || [])
+    .filter((s) => dateKeyInTimeZone(new Date(s.startUtc * 1000), ownerTimeZone) === todayKey)
+    .reduce((acc, s) => acc + s.value, 0);
+
+  const realtime = {
+    stepsLast1h: Math.round(sumSince("steps", nowSec - 3600)),
+    stepsLast3h: Math.round(sumSince("steps", nowSec - 10800)),
+    stepsToday: Math.round(stepsToday),
+    latestHeartRate: latestOf("heart_rate"),
+    hrAvgLast2h: hrRecent2h.length
+      ? round(hrRecent2h.reduce((a, b) => a + b.value, 0) / hrRecent2h.length, 1)
+      : null,
+    hrMinLast2h: hrRecent2h.length ? round(Math.min(...hrRecent2h.map((s) => s.value)), 1) : null,
+    hrMaxLast2h: hrRecent2h.length ? round(Math.max(...hrRecent2h.map((s) => s.value)), 1) : null,
+    latestRestingHr: latestOf("resting_heart_rate"),
+    latestHrv: latestOf("hrv"),
+    latestRespiratoryRate: latestOf("respiratory_rate"),
+    latestBloodOxygen: latestOf("blood_oxygen"),
+    latestWristTemp: latestOf("wrist_temperature"),
+    lastWorkout: latestOf("workout"),
+  };
+
+  // Group daily physiological & activity summaries (last 14 days)
+  const dayMap = new Map();
+  for (const s of samples) {
+    const dayKey = dateKeyInTimeZone(new Date(s.startUtc * 1000), ownerTimeZone);
+    if (!dayMap.has(dayKey)) dayMap.set(dayKey, {});
+    const bucket = dayMap.get(dayKey);
+    if (!bucket[s.metricType]) bucket[s.metricType] = [];
+    bucket[s.metricType].push(s.value);
+  }
+
+  const avg = (arr, digits = 1) =>
+    arr && arr.length ? round(arr.reduce((a, b) => a + b, 0) / arr.length, digits) : null;
+  const sum = (arr, digits = 0) =>
+    arr && arr.length ? round(arr.reduce((a, b) => a + b, 0), digits) : null;
+
+  const dailyHealth = [...dayMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-14)
+    .map(([date, b]) => ({
+      date,
+      steps: sum(b.steps, 0),
+      activeEnergy: sum(b.active_energy, 0),
+      avgHeartRate: avg(b.heart_rate, 1),
+      minHeartRate: b.heart_rate?.length ? round(Math.min(...b.heart_rate), 1) : null,
+      restingHeartRate: avg(b.resting_heart_rate, 1),
+      avgHrv: avg(b.hrv, 1),
+      respiratoryRate: avg(b.respiratory_rate, 1),
+      bloodOxygen: avg(b.blood_oxygen, 1),
+      workouts: b.workout?.length || 0,
+    }));
+
+  return {
+    totalSamples: samples.length,
+    availableTypes,
+    realtime,
+    dailyHealth,
+  };
+}
