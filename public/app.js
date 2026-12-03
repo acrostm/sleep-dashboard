@@ -1285,7 +1285,7 @@ function renderAnalysisStudio() {
   if (!container) return;
   const analysis = dashboard.analyses.find((item) => item.periodType === selectedAnalysis);
   if (!analysis) {
-    container.innerHTML = `<p class="widget-subnote">该周期的 AI 分析尚未生成，可点击右上角「↻ 更新洞察」立即计算。</p>`;
+    container.innerHTML = `<p class="widget-subnote">该周期的 AI 分析尚未生成，请让 Muse 运行睡眠分析 Skill 写回洞察。</p>`;
     return;
   }
 
@@ -2074,19 +2074,6 @@ document.querySelectorAll("[data-analysis]").forEach((btn) => {
   });
 });
 
-$("#regenerate-ai-btn")?.addEventListener("click", async () => {
-  const btn = $("#regenerate-ai-btn");
-  btn.disabled = true;
-  btn.textContent = "推演中…";
-  try {
-    await fetch("/api/analyses/regenerate", { method: "POST", credentials: "same-origin" });
-    await loadDashboard({ manual: true });
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "↻ 更新洞察";
-  }
-});
-
 $("#timeline")?.addEventListener("click", (e) => {
   const row = e.target.closest(".timeline-row");
   if (!row) return;
@@ -2116,13 +2103,15 @@ $("#event-setup-button")?.addEventListener("click", async () => {
   const setup = await response.json();
   const sampleBody = JSON.stringify({
     sleep: "2026-12-01T23:30:00-08:00|2026-12-02T07:10:00-08:00|Core",
+    health: "heart_rate|2026-12-02T19:30:00-08:00|2026-12-02T19:30:00-08:00|68|bpm\nsteps|2026-12-02T19:00:00-08:00|2026-12-02T19:30:00-08:00|420|count",
   });
   const rows = [
-    ["Health 样本同步接口 (POST)", setup.shortcutEndpoint],
+    ["Sleep 样本同步接口 (POST)", setup.shortcutEndpoint],
+    ["全量健康数据接口 (POST)", setup.healthEndpoint || `${location.origin}/api/ingest/health`],
     ["Authorization Header", setup.authorization],
     ["请求体 JSON 示例", sampleBody],
     ["睡/醒事件接口 (可选 POST)", setup.endpoint],
-    ["Muse 读取睡眠数据 (GET)", setup.museContextEndpoint || `${location.origin}/api/ingest/muse/context`],
+    ["Muse 读取睡眠+健康数据 (GET)", setup.museContextEndpoint || `${location.origin}/api/ingest/muse/context`],
     ["Muse 写回 AI 分析 (POST)", setup.musePublishEndpoint || `${location.origin}/api/ingest/muse/publish`],
   ];
   box.innerHTML = rows

@@ -1,6 +1,7 @@
 import { ensureAnalyses } from "./analysis.js";
 import {
   ensureSchema,
+  getHealthSamples,
   getLatestAnalyses,
   getLatestSleepEvent,
   getLatestSync,
@@ -9,7 +10,9 @@ import {
   getSessions,
   getSettings,
   setSetting,
+  upsertHealthSamples,
 } from "./db.js";
+import { parseHealthIngest } from "./health.js";
 import {
   MUSE_STATUS_SETTING_KEY,
   buildMuseContext,
@@ -117,6 +120,7 @@ async function handleEventSetup(request, env) {
   return json({
     endpoint: `${url.origin}/api/ingest/event`,
     shortcutEndpoint: `${url.origin}/api/ingest/shortcut`,
+    healthEndpoint: `${url.origin}/api/ingest/health`,
     museContextEndpoint: `${url.origin}/api/ingest/muse/context`,
     musePublishEndpoint: `${url.origin}/api/ingest/muse/publish`,
     authorization: `Bearer ${env.EVENT_TOKEN || env.INGEST_TOKEN || ""}`,
@@ -337,11 +341,13 @@ async function handleShortcutIngest(request, env, ctx) {
   if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
   const raw = await request.text();
   let sleepText = raw;
+  let healthPayload = null;
   let bodyOwnerTimeZone = null;
   try {
     const body = JSON.parse(raw);
     if (body && typeof body === "object") {
       sleepText = body.sleep ?? body.samplesText ?? "";
+      healthPayload = body.health ?? body.healthSamples ?? body.metrics ?? null;
       if (isValidTimeZone(body.ownerTimeZone)) bodyOwnerTimeZone = body.ownerTimeZone;
     }
   } catch {}
@@ -353,17 +359,25 @@ async function handleShortcutIngest(request, env, ctx) {
   }
 
   const now = Math.floor(Date.now() / 1000);
+  let healthUpserted = 0;
+  if (healthPayload) {
+    const healthSamples = parseHealthIngest(healthPayload, { fallbackTimeZone: ownerTimeZone });
+    if (healthSamples.length) {
+      healthUpserted = await upsertHealthSamples(env, healthSamples, now);
+    }
+  }
+
   if (!String(sleepText || "").trim()) {
     await recordSyncRun(env, {
       startedAt: now,
       finishedAt: now,
-      recordCount: 0,
+      recordCount: healthUpserted,
       coverageComplete: null,
       dataLatestAt: null,
       sourceLatestAt: now,
-      message: "shortcuts health sync (no samples)",
+      message: healthUpserted ? "shortcuts health sync (health only)" : "shortcuts health sync (no samples)",
     });
-    return json({ ok: true, samples: 0, sessions: 0, inserted: 0, skipped: 0 });
+    return json({ ok: true, samples: 0, sessions: 0, inserted: 0, skipped: 0, healthUpserted });
   }
 
   const samples = parseShortcutSleep(sleepText, { fallbackTimeZone: ownerTimeZone });
@@ -374,27 +388,68 @@ async function handleShortcutIngest(request, env, ctx) {
     await recordSyncRun(env, {
       startedAt: now,
       finishedAt: now,
-      recordCount: 0,
+      recordCount: healthUpserted,
       coverageComplete: null,
       dataLatestAt: null,
       sourceLatestAt: now,
       message: "shortcuts health sync (no asleep stages yet)",
     });
-    return json({ ok: true, samples: samples.length, sessions: 0, inserted: 0, skipped: 0 });
+    return json({ ok: true, samples: samples.length, sessions: 0, inserted: 0, skipped: 0, healthUpserted });
   }
 
   const { inserted, skipped } = await insertSessions(env, sessions, now, { preserveWider: true });
   await recordSyncRun(env, {
     startedAt: now,
     finishedAt: now,
-    recordCount: inserted,
+    recordCount: inserted + healthUpserted,
     coverageComplete: null,
     dataLatestAt: Math.max(...sessions.map((session) => session.endUtc)),
     sourceLatestAt: now,
     message: "shortcuts health sync",
   });
   ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
-  return json({ ok: true, samples: samples.length, sessions: sessions.length, inserted, skipped });
+  return json({
+    ok: true,
+    samples: samples.length,
+    sessions: sessions.length,
+    inserted,
+    skipped,
+    healthUpserted,
+  });
+}
+
+async function handleHealthIngest(request, env) {
+  if (!(await hasEventAuth(request, env))) return json({ error: "Unauthorized" }, 401);
+  const raw = await request.text();
+  let parsed = raw;
+  let bodyOwnerTimeZone = null;
+  try {
+    const obj = JSON.parse(raw);
+    parsed = obj;
+    if (obj && typeof obj === "object" && isValidTimeZone(obj.ownerTimeZone)) {
+      bodyOwnerTimeZone = obj.ownerTimeZone;
+    }
+  } catch {}
+
+  const settings = await getSettings(env);
+  const ownerTimeZone = bodyOwnerTimeZone || settings.ownerTimeZone;
+  if (bodyOwnerTimeZone) {
+    await setSetting(env, "owner_timezone", bodyOwnerTimeZone);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const healthSamples = parseHealthIngest(parsed, { fallbackTimeZone: ownerTimeZone });
+  if (!healthSamples.length) {
+    return json({ ok: true, accepted: 0, upserted: 0, types: [] });
+  }
+  const upserted = await upsertHealthSamples(env, healthSamples, now);
+  const types = [...new Set(healthSamples.map((s) => s.metricType))];
+  return json({
+    ok: true,
+    accepted: healthSamples.length,
+    upserted,
+    types,
+  });
 }
 
 async function handleMuseContext(request, env) {
@@ -402,13 +457,15 @@ async function handleMuseContext(request, env) {
   const now = new Date();
   const nowSec = Math.floor(now.getTime() / 1000);
   const sinceUtc = nowSec - 130 * 24 * 60 * 60;
+  const healthSinceUtc = nowSec - 14 * 24 * 60 * 60;
   const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
-  const [sessions, sync, settings, latestEvent, events] = await Promise.all([
+  const [sessions, sync, settings, latestEvent, events, healthSamples] = await Promise.all([
     getSessions(env, { sinceUtc, limit: 3000 }),
     getLatestSync(env),
     getSettings(env),
     getLatestSleepEvent(env),
     getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
+    getHealthSamples(env, { sinceUtc: healthSinceUtc, limit: 8000 }),
   ]);
 
   const context = await buildMuseContext({
@@ -418,6 +475,7 @@ async function handleMuseContext(request, env) {
     sync,
     events,
     latestEvent,
+    healthSamples,
   });
   return json(context);
 }
@@ -576,6 +634,9 @@ export default {
         if (url.pathname === "/api/ingest/shortcut" && request.method === "POST") {
           return handleShortcutIngest(request, env, ctx);
         }
+        if (url.pathname === "/api/ingest/health" && request.method === "POST") {
+          return handleHealthIngest(request, env);
+        }
         if (url.pathname === "/api/ingest/event" && request.method === "POST") {
           return handleEventIngest(request, env);
         }
@@ -587,13 +648,6 @@ export default {
         }
         if (url.pathname === "/api/event-setup" && request.method === "GET") {
           return handleEventSetup(request, env);
-        }
-        if (url.pathname === "/api/analyses/regenerate" && request.method === "POST") {
-          if (!(await isLoggedIn(request, env)) && !(await hasIngestAuth(request, env))) {
-            return json({ error: "Unauthorized" }, 401);
-          }
-          const generated = await ensureAnalyses(env, { force: true });
-          return json({ ok: true, generated });
         }
         return json({ error: "Not found" }, 404);
       }

@@ -1,3 +1,4 @@
+import { summarizeHealthSignals } from "./health.js";
 import { groupSleepDays, summarizeSleepDays } from "./metrics.js";
 import { inferSleepStatus } from "./status.js";
 import {
@@ -106,6 +107,7 @@ export async function buildMuseContext({
   sync = null,
   events = [],
   latestEvent = null,
+  healthSamples = [],
 }) {
   const ownerTimeZone = settings.ownerTimeZone;
   const { groups, snapshots } = await computePeriodSnapshots(sessions, settings, now);
@@ -116,6 +118,7 @@ export async function buildMuseContext({
     ownerTimeZone,
     event: latestEvent,
   });
+  const healthSignals = summarizeHealthSignals(healthSamples, { now, ownerTimeZone });
 
   const recentDays = groups
     .filter((day) => day.asleepSec > 0)
@@ -194,13 +197,14 @@ export async function buildMuseContext({
     ownerTimeZone,
     localTime: now.toLocaleString("zh-CN", { timeZone: ownerTimeZone, hour12: false }),
     timingSignals,
+    healthSignals,
     deterministicStatus: status,
     sync,
     recentEvents: events.slice(0, 20),
     recentDays,
     periods,
     guidelines: {
-      grounding: "Only cite numbers computed by the server in periods/recentDays/timingSignals/deterministicStatus.",
+      grounding: "Only cite numbers computed by the server in periods/recentDays/timingSignals/healthSignals/deterministicStatus.",
       medical: "Offer evidence-based sleep science & hygiene guidance only; no clinical medical diagnosis or medication dosages.",
       missingData: "Missing days must not be treated as 0 hours of sleep.",
       markdownSections: ["## 核心洞察", "## 深度趋势", "## 异常与节律", "## 睡眠医学建议", "## 数据限制"],
