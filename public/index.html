@@ -15,31 +15,6 @@
     <div class="nocturnal-ambience" aria-hidden="true"></div>
 
     <main class="app-root">
-      <!-- 登录视图 -->
-      <section id="login-view" class="login-shell" hidden>
-        <article class="login-card liquid-glass">
-          <div class="login-brand">
-            <span class="brand-orb" aria-hidden="true"></span>
-            <span class="login-eyebrow">Sleep · Spatial Sanctuary</span>
-          </div>
-          <h2>睡眠节律空间</h2>
-          <p class="login-sub">输入访问密码查看实时睡眠状态、3D 卧室空间与多维健康趋势。</p>
-          <form id="login-form">
-            <label for="password">访问密码</label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              autocomplete="current-password"
-              placeholder="输入看板密码"
-              required
-            />
-            <button type="submit" id="login-submit">进入空间</button>
-            <p id="login-error" class="error" role="alert"></p>
-          </form>
-        </article>
-      </section>
-
       <!-- 主应用双层视图 -->
       <div id="dashboard-view" class="views-wrap" hidden>
         <!-- 第一层：极简主页（大3D卧室空间 + 悬浮睡眠分数Circle + 淡时间轴 + 最近同步时间） -->
@@ -68,9 +43,6 @@
                 title="刷新数据"
               >
                 <span class="spin-glyph" aria-hidden="true">↻</span>
-              </button>
-              <button id="stage-logout-button" class="glass-icon-btn subtle" type="button">
-                退出
               </button>
             </div>
           </header>
@@ -227,7 +199,6 @@
               <button id="refresh-button" class="circle-glass-btn" type="button" title="刷新数据">
                 <span class="spin-glyph" aria-hidden="true">↻</span>
               </button>
-              <button id="logout-button" class="glass-icon-btn subtle" type="button">退出</button>
             </div>
           </header>
 

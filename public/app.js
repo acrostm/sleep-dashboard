@@ -1919,16 +1919,9 @@ async function loadDashboard({ manual = false } = {}) {
   }
   try {
     const response = await fetch("/api/dashboard?days=90", { credentials: "same-origin" });
-    if (response.status === 401) {
-      $("#loading").hidden = true;
-      $("#dashboard-view").hidden = true;
-      $("#login-view").hidden = false;
-      return;
-    }
     if (!response.ok) throw new Error(`Dashboard API ${response.status}`);
     dashboard = await response.json();
     $("#loading").hidden = true;
-    $("#login-view").hidden = true;
     $("#dashboard-view").hidden = false;
     renderAll();
     applyView(currentView, { updateHash: false });
@@ -2093,37 +2086,8 @@ $("#timeline")?.addEventListener("click", (e) => {
   renderTimelineInspector(selectedTimelineDate);
 });
 
-$("#login-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const errEl = $("#login-error");
-  errEl.textContent = "";
-  const password = new FormData(e.currentTarget).get("password");
-  const response = await fetch("/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password }),
-  });
-  if (!response.ok) {
-    errEl.textContent = response.status === 429 ? "尝试次数过多，请稍后再试。" : "访问密码不正确。";
-    const card = $(".login-card");
-    card.classList.remove("shake");
-    void card.offsetWidth;
-    card.classList.add("shake");
-    return;
-  }
-  await loadDashboard();
-});
-
 $("#stage-refresh-button")?.addEventListener("click", () => loadDashboard({ manual: true }).catch(showError));
 $("#refresh-button")?.addEventListener("click", () => loadDashboard({ manual: true }).catch(showError));
-
-async function handleLogout() {
-  await fetch("/api/logout", { method: "POST" });
-  location.hash = "";
-  location.reload();
-}
-$("#stage-logout-button")?.addEventListener("click", handleLogout);
-$("#logout-button")?.addEventListener("click", handleLogout);
 
 $("#event-setup-button")?.addEventListener("click", async () => {
   const box = $("#event-setup");

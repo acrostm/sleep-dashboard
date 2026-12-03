@@ -13,9 +13,6 @@ import { aggregateShortcutSessions, parseShortcutSleep } from "./shortcut.js";
 import { inferSleepStatus } from "./status.js";
 import { isValidTimeZone } from "./time.js";
 
-const SESSION_COOKIE = "sleep_dashboard_session";
-const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
-
 function json(data, status = 200, headers = {}) {
   return Response.json(data, {
     status,
@@ -25,19 +22,6 @@ function json(data, status = 200, headers = {}) {
       ...headers,
     },
   });
-}
-
-function base64UrlEncode(bytes) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-function base64UrlDecode(text) {
-  const normalized = text.replaceAll("-", "+").replaceAll("_", "/");
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
 async function sha256Bytes(text) {
@@ -52,58 +36,12 @@ async function secretsEqual(a, b) {
   return diff === 0;
 }
 
-async function signSession(env, expiresAt) {
-  const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ exp: expiresAt })));
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(env.SESSION_SECRET),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
-  return `${payload}.${base64UrlEncode(new Uint8Array(signature))}`;
-}
-
-async function verifySession(env, token) {
-  if (!env.SESSION_SECRET || !token) return false;
-  const [payload, signature] = token.split(".");
-  if (!payload || !signature) return false;
-  try {
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(env.SESSION_SECRET),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
-    const valid = await crypto.subtle.verify(
-      "HMAC",
-      key,
-      base64UrlDecode(signature),
-      new TextEncoder().encode(payload),
-    );
-    if (!valid) return false;
-    const data = JSON.parse(new TextDecoder().decode(base64UrlDecode(payload)));
-    return Number(data.exp) > Math.floor(Date.now() / 1000);
-  } catch {
-    return false;
-  }
-}
-
-function cookieValue(request, name) {
-  const cookie = request.headers.get("Cookie") || "";
-  for (const part of cookie.split(";")) {
-    const [key, ...rest] = part.trim().split("=");
-    if (key === name) return rest.join("=");
-  }
-  return null;
-}
-
 async function isLoggedIn(request, env) {
   const accessEmail = request.headers.get("Cf-Access-Authenticated-User-Email");
-  if (env.ACCESS_ALLOWED_EMAIL && accessEmail === env.ACCESS_ALLOWED_EMAIL) return true;
-  return verifySession(env, cookieValue(request, SESSION_COOKIE));
+  if (env.ACCESS_ALLOWED_EMAIL && accessEmail && accessEmail !== env.ACCESS_ALLOWED_EMAIL) {
+    return false;
+  }
+  return true;
 }
 
 async function hasIngestAuth(request, env) {
@@ -174,55 +112,6 @@ async function handleEventSetup(request, env) {
     authorization: `Bearer ${env.EVENT_TOKEN || env.INGEST_TOKEN || ""}`,
     events: [...EVENT_TYPES],
   });
-}
-
-async function checkLoginRateLimit(request, env) {
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = base64UrlEncode(await sha256Bytes(`${env.SESSION_SECRET || "local"}:${ip}`));
-  const now = Math.floor(Date.now() / 1000);
-  const row = await env.DB.prepare("SELECT * FROM auth_attempts WHERE ip_hash = ?")
-    .bind(ipHash)
-    .first();
-  if (!row || now - row.window_start >= 15 * 60) {
-    await env.DB.prepare(
-      `INSERT INTO auth_attempts(ip_hash, window_start, count, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(ip_hash) DO UPDATE SET window_start = excluded.window_start, count = 1, updated_at = excluded.updated_at`,
-    )
-      .bind(ipHash, now, now)
-      .run();
-    return true;
-  }
-  if (row.count >= 10) return false;
-  await env.DB.prepare(
-    "UPDATE auth_attempts SET count = count + 1, updated_at = ? WHERE ip_hash = ?",
-  )
-    .bind(now, ipHash)
-    .run();
-  return true;
-}
-
-async function handleLogin(request, env) {
-  if (!env.DASHBOARD_PASSWORD || !env.SESSION_SECRET) {
-    return json({ error: "Dashboard secrets are not configured" }, 500);
-  }
-  if (!(await checkLoginRateLimit(request, env))) {
-    return json({ error: "Too many login attempts" }, 429);
-  }
-  const body = await request.json().catch(() => ({}));
-  if (!(await secretsEqual(body.password, env.DASHBOARD_PASSWORD))) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return json({ error: "Invalid password" }, 401);
-  }
-  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const token = await signSession(env, expiresAt);
-  return json(
-    { ok: true },
-    200,
-    {
-      "Set-Cookie": `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
-    },
-  );
 }
 
 function numberOrNull(value) {
@@ -548,11 +437,9 @@ export default {
           ok: true,
           service: "sleep-dashboard",
           configured: {
-            dashboardPassword: Boolean(env.DASHBOARD_PASSWORD),
             cloudflareAccess: Boolean(env.ACCESS_ALLOWED_EMAIL),
             ingestToken: Boolean(env.INGEST_TOKEN),
             eventToken: Boolean(env.EVENT_TOKEN),
-            sessionSecret: Boolean(env.SESSION_SECRET),
             database: Boolean(env.DB),
             ai: Boolean(env.AI),
           },
@@ -561,18 +448,6 @@ export default {
 
       if (url.pathname.startsWith("/api/")) {
         await ensureSchema(env);
-        if (url.pathname === "/api/login" && request.method === "POST") {
-          return handleLogin(request, env);
-        }
-        if (url.pathname === "/api/logout" && request.method === "POST") {
-          return json(
-            { ok: true },
-            200,
-            {
-              "Set-Cookie": `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
-            },
-          );
-        }
         if (url.pathname === "/api/dashboard" && request.method === "GET") {
           return handleDashboard(request, env);
         }
