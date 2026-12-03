@@ -4,6 +4,7 @@ import {
   getLatestAnalyses,
   getLatestSleepEvent,
   getLatestSync,
+  getRecentSleepEvents,
   getSessions,
   getSettings,
   setSetting,
@@ -502,15 +503,18 @@ async function handleDashboard(request, env) {
   const url = new URL(request.url);
   const days = Math.min(90, Math.max(1, Number(url.searchParams.get("days") || 90)));
   const now = new Date();
-  const sinceUtc = Math.floor(now.getTime() / 1000) - days * 24 * 60 * 60;
-  const statusSinceUtc = Math.floor(now.getTime() / 1000) - 45 * 24 * 60 * 60;
-  const [sessions, statusSessions, sync, analyses, settings, latestEvent] = await Promise.all([
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const sinceUtc = nowSec - days * 24 * 60 * 60;
+  const statusSinceUtc = nowSec - 45 * 24 * 60 * 60;
+  const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
+  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events] = await Promise.all([
     getSessions(env, { sinceUtc, limit: 2000 }),
     getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
     getLatestSync(env),
     getLatestAnalyses(env),
     getSettings(env),
     getLatestSleepEvent(env),
+    getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
   ]);
 
   return json({
@@ -521,6 +525,7 @@ async function handleDashboard(request, env) {
       startIso: new Date(session.startUtc * 1000).toISOString(),
       endIso: new Date(session.endUtc * 1000).toISOString(),
     })),
+    events,
     sync,
     analyses,
     settings,

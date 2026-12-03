@@ -154,6 +154,7 @@ export function aggregateShortcutSessions(samples, { gapSeconds = 1800, sourceTi
       const sessionEnd = asleepSegments[asleepSegments.length - 1].endUtc;
 
       const sums = { core: 0, deep: 0, rem: 0, awake: 0, unspecified: 0 };
+      const clampedSegments = [];
       let awakenings = 0;
       for (const seg of segments) {
         const clampedStart = Math.max(seg.startUtc, sessionStart);
@@ -161,6 +162,7 @@ export function aggregateShortcutSessions(samples, { gapSeconds = 1800, sourceTi
         if (clampedEnd <= clampedStart) continue;
         sums[seg.stage] += clampedEnd - clampedStart;
         if (seg.stage === "awake") awakenings += 1;
+        clampedSegments.push([clampedStart, clampedEnd, seg.stage]);
       }
 
       const asleepSec = sums.core + sums.deep + sums.rem + sums.unspecified;
@@ -173,6 +175,7 @@ export function aggregateShortcutSessions(samples, { gapSeconds = 1800, sourceTi
         asleepSec,
         awakenings,
         sampleCount: group.samples.length,
+        segments: clampedSegments,
       };
     })
     .filter(Boolean);
@@ -212,7 +215,11 @@ export function aggregateShortcutSessions(samples, { gapSeconds = 1800, sourceTi
       efficiency,
       qualityScore: null,
       awakenings: item.awakenings,
-      rawJson: JSON.stringify({ source: "shortcuts", sampleCount: item.sampleCount }),
+      rawJson: JSON.stringify({
+        source: "shortcuts",
+        sampleCount: item.sampleCount,
+        segments: item.segments.slice(0, 240),
+      }),
     };
   });
 }

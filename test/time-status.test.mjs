@@ -315,3 +315,37 @@ test("insertSessions with preserveWider protects full night from truncated short
   assert.equal(rows[0].quality_score, 86);
   assert.equal(rows[0].source_timezone, "America/Vancouver");
 });
+
+test("persists deduplicated shortcut stage segments and extracts them in rowToSession", () => {
+  const text = [
+    "2026-12-01T23:00:00-08:00 | 2026-12-02T00:30:00-08:00 | Core",
+    "2026-12-02T00:30:00-08:00 | 2026-12-02T01:15:00-08:00 | Deep",
+    "2026-12-02T01:15:00-08:00 | 2026-12-02T02:00:00-08:00 | REM",
+  ].join("\n");
+  const [agg] = aggregateShortcutSessions(parseShortcutSleep(text));
+  const hydrated = rowToSession({
+    id: agg.id,
+    start_utc: agg.startUtc,
+    end_utc: agg.endUtc,
+    source_timezone: agg.sourceTimezone,
+    asleep_sec: agg.asleepSec,
+    in_bed_sec: agg.inBedSec,
+    core_sec: agg.coreSec,
+    deep_sec: agg.deepSec,
+    rem_sec: agg.remSec,
+    awake_sec: agg.awakeSec,
+    unspecified_sec: agg.unspecifiedSec,
+    efficiency: agg.efficiency,
+    quality_score: agg.qualityScore,
+    awakenings: agg.awakenings,
+    raw_json: agg.rawJson,
+    updated_at: agg.endUtc,
+  });
+  assert.equal(Array.isArray(hydrated.stages), true);
+  assert.equal(hydrated.stages.length, 3);
+  assert.deepEqual(
+    hydrated.stages.map((s) => s.stage),
+    ["core", "deep", "rem"],
+  );
+});
+

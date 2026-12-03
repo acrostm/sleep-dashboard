@@ -4,32 +4,27 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <meta name="description" content="个人睡眠状态实时推测、Apple Health 睡眠时间轴、趋势统计与 AI 复盘看板。" />
-    <title>Sleep Dashboard · 睡眠状态</title>
+    <meta
+      name="description"
+      content="微3D夜间卧室空间与 Apple Liquid Glass 睡眠看板：实时睡眠状态推测、Sleep Score、Sleep Circle、可拖动真实睡眠时间轴与视觉化 AI 趋势图谱。"
+    />
+    <title>Sleep Sanctuary · 睡眠状态与节律空间</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body data-state="unknown" data-view="loading">
-    <div class="ambient-backdrop" aria-hidden="true">
-      <div class="ambient-orb orb-a"></div>
-      <div class="ambient-orb orb-b"></div>
-      <div class="ambient-stars" id="ambient-stars"></div>
-    </div>
+    <!-- 全局深色星夜微光氛围层 -->
+    <div class="nocturnal-ambience" aria-hidden="true"></div>
 
     <main class="app-root">
       <!-- 登录视图 -->
       <section id="login-view" class="login-shell" hidden>
-        <article class="login-card">
-          <div class="login-emblem" aria-hidden="true">
-            <svg viewBox="0 0 80 80" class="emblem-svg">
-              <circle cx="40" cy="40" r="34" class="emblem-ring"></circle>
-              <path
-                d="M46 21a19 19 0 1 0 15 30.5A15.5 15.5 0 0 1 46 21z"
-                class="emblem-moon"
-              ></path>
-            </svg>
+        <article class="login-card liquid-glass">
+          <div class="login-brand">
+            <span class="brand-orb" aria-hidden="true"></span>
+            <span class="login-eyebrow">Sleep Sanctuary · Spatial Suite</span>
           </div>
-          <h1>Sleep Dashboard</h1>
-          <p class="login-sub">个人睡眠节律与状态观测台。输入访问密码进入看板。</p>
+          <h2>睡眠节律空间</h2>
+          <p class="login-sub">输入访问密码解锁微 3D 睡眠空间、Sleep Score 与多维健康图谱。</p>
           <form id="login-form">
             <label for="password">访问密码</label>
             <input
@@ -40,279 +35,500 @@
               placeholder="输入看板密码"
               required
             />
-            <button type="submit" id="login-submit">进入观测台</button>
+            <button type="submit" id="login-submit">进入卧室空间</button>
             <p id="login-error" class="error" role="alert"></p>
           </form>
         </article>
       </section>
 
-      <!-- 主界面容器 -->
+      <!-- 主应用双层空间 -->
       <div id="dashboard-view" class="views-wrap" hidden>
-        <!-- 首页：极简沉浸式当前状态舞台 -->
-        <section id="status-stage" class="status-stage" aria-label="当前睡眠状态">
+        <!-- 第一层：Ciel × Apple Liquid Glass 微3D夜间卧室睡眠主页 -->
+        <section id="status-stage" class="status-stage" aria-label="当前睡眠状态空间">
+          <!-- 顶部轻量元信息栏 -->
           <header class="stage-topbar">
-            <div class="brand-lockup">
-              <span class="brand-mark" aria-hidden="true"></span>
-              <span class="brand-name">Sleep Pulse</span>
-              <span id="stage-clock" class="stage-clock">--:--</span>
+            <div class="suite-meta-line">
+              <span class="brand-dot" aria-hidden="true"></span>
+              <span class="suite-code">Sleep Suite</span>
+              <span class="meta-sep">·</span>
+              <span id="owner-tz-badge" class="suite-sub tabular">America/Vancouver</span>
+              <span id="stage-clock" class="glass-pill tabular">--:--</span>
             </div>
-            <div class="actions">
-              <button id="stage-refresh-button" class="icon-btn" type="button" title="刷新数据">
-                <span class="btn-icon" aria-hidden="true">↻</span>
-                <span>刷新</span>
+            <div class="top-actions">
+              <button
+                id="lamp-toggle-button"
+                class="circle-glass-btn amber-tint"
+                type="button"
+                title="切换床头暖光灯微动效"
+                aria-pressed="false"
+              >
+                ☀
               </button>
-              <button id="stage-logout-button" class="icon-btn ghost" type="button">退出</button>
+              <button
+                id="stage-refresh-button"
+                class="circle-glass-btn"
+                type="button"
+                title="刷新同步数据"
+              >
+                <span class="spin-glyph" aria-hidden="true">↻</span>
+              </button>
+              <button id="stage-logout-button" class="glass-icon-btn subtle" type="button">
+                退出
+              </button>
             </div>
           </header>
 
-          <div class="hero-center">
-            <div class="celestial-stage" id="celestial-stage">
-              <svg
-                id="circadian-svg"
-                class="circadian-svg"
-                viewBox="0 0 360 360"
-                role="img"
-                aria-label="24小时昼夜节律与当前状态环"
+          <!-- Ciel 风格双侧大字状态抬头 + 微3D卧室舞台 -->
+          <div class="sanctuary-showcase">
+            <div class="showcase-split-head">
+              <div
+                class="split-left"
+                data-open-details="overview"
+                role="button"
+                tabindex="0"
+                title="点击查看完整数据看板"
               >
-                <defs>
-                  <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stop-color="var(--tone-glow)" stop-opacity="0.35" />
-                    <stop offset="65%" stop-color="var(--tone-glow)" stop-opacity="0.08" />
-                    <stop offset="100%" stop-color="var(--tone-glow)" stop-opacity="0" />
-                  </radialGradient>
-                </defs>
-
-                <!-- 中心环境光晕 -->
-                <circle cx="180" cy="180" r="145" fill="url(#coreGlow)" class="glow-pulse"></circle>
-
-                <!-- 24小时外圈轨道 -->
-                <circle cx="180" cy="180" r="146" class="ring-track"></circle>
-
-                <!-- 习惯睡眠窗口弧段（由JS计算路径） -->
-                <path id="habitual-arc" d="" class="habitual-arc"></path>
-
-                <!-- 昼夜刻度点 0h / 6h / 12h / 18h -->
-                <g class="ring-ticks" aria-hidden="true">
-                  <text x="180" y="20" text-anchor="middle">00</text>
-                  <text x="344" y="184" text-anchor="middle">06</text>
-                  <text x="180" y="348" text-anchor="middle">12</text>
-                  <text x="16" y="184" text-anchor="middle">18</text>
-                </g>
-
-                <!-- 置信度内环 -->
-                <circle cx="180" cy="180" r="118" class="confidence-track"></circle>
-                <circle
-                  id="confidence-arc"
-                  cx="180"
-                  cy="180"
-                  r="118"
-                  class="confidence-arc"
-                  transform="rotate(-90 180 180)"
-                ></circle>
-
-                <!-- 呼吸光环 -->
-                <circle cx="180" cy="180" r="96" class="breath-ring ring-1"></circle>
-                <circle cx="180" cy="180" r="82" class="breath-ring ring-2"></circle>
-
-                <!-- 当前时刻指针 -->
-                <g id="now-pointer" transform="rotate(0 180 180)">
-                  <line x1="180" y1="34" x2="180" y2="44" class="pointer-tick"></line>
-                  <circle cx="180" cy="34" r="5" class="pointer-dot"></circle>
-                </g>
-
-                <!-- 中心状态天体图形 -->
-                <g id="celestial-emblem" class="celestial-emblem">
-                  <!-- 月相（睡眠/可能正在睡） -->
-                  <g class="emblem-sleep">
-                    <path
-                      d="M192 142a38 38 0 1 0 30 61 31 31 0 0 1-30-61z"
-                      class="celestial-body"
-                    ></path>
-                    <circle cx="218" cy="152" r="2.2" class="sparkle s1"></circle>
-                    <circle cx="228" cy="170" r="1.6" class="sparkle s2"></circle>
-                    <circle cx="150" cy="150" r="1.8" class="sparkle s3"></circle>
-                  </g>
-
-                  <!-- 破晓日出（刚醒） -->
-                  <g class="emblem-dawn">
-                    <path d="M138 194h84" class="horizon-line"></path>
-                    <path d="M154 194a26 26 0 0 1 52 0z" class="celestial-body"></path>
-                    <line x1="180" y1="146" x2="180" y2="158" class="dawn-ray"></line>
-                    <line x1="152" y1="158" x2="160" y2="166" class="dawn-ray"></line>
-                    <line x1="208" y1="158" x2="200" y2="166" class="dawn-ray"></line>
-                  </g>
-
-                  <!-- 白昼太阳（清醒） -->
-                  <g class="emblem-awake">
-                    <circle cx="180" cy="180" r="24" class="celestial-body"></circle>
-                    <circle cx="180" cy="180" r="36" class="sun-halo"></circle>
-                  </g>
-
-                  <!-- 数据不足 -->
-                  <g class="emblem-unknown">
-                    <circle cx="180" cy="180" r="26" class="unknown-circle"></circle>
-                    <path d="M164 180h32" class="horizon-line"></path>
-                  </g>
-                </g>
-              </svg>
+                <h1 id="status-label" class="status-hero-title">加载中</h1>
+                <p id="status-subline" class="status-hero-sub">--</p>
+              </div>
+              <div
+                class="split-right"
+                data-open-details="score"
+                role="button"
+                tabindex="0"
+                title="点击查看睡眠评分与深度分析"
+              >
+                <div class="posture-headline">
+                  <span id="suite-posture-label" class="posture-title">Flat 180°</span>
+                  <span id="suite-posture-glyph" class="posture-glyph" aria-hidden="true">—</span>
+                </div>
+                <p id="suite-right-sub" class="status-hero-sub tabular">今日 -- · 评分 --</p>
+              </div>
             </div>
 
-            <div class="status-readout" aria-live="polite">
-              <p class="readout-kicker">当前状态推测</p>
-              <h1 id="status-label" class="status-headline">加载中</h1>
-              <p id="status-subline" class="status-subline"></p>
+            <!-- Three.js 微3D夜间卧室半剖交互舞台 -->
+            <div class="diorama-stage-wrap" id="diorama-stage-wrap">
+              <canvas id="bedroom-canvas" class="bedroom-canvas"></canvas>
 
-              <div class="meta-strip">
-                <span id="status-confidence" class="meta-chip">置信度 --</span>
-                <span id="sync-freshness" class="meta-chip">尚无同步记录</span>
-                <span id="last-sleep-chip" class="meta-chip">最近一觉 --</span>
+              <!-- 实时锚定在3D床榻/景窗/床头柜上的悬浮微标签 (类似 ● 14A / ● 12,400 ft) -->
+              <button
+                type="button"
+                id="hud-pin-bed"
+                class="hud-pin primary-pin tabular"
+                title="点击展开/收起状态推断依据"
+              >
+                <span class="pin-dot"></span>
+                <span id="pin-bed-text">可能正在睡 · --%</span>
+              </button>
+
+              <div id="hud-pin-window" class="hud-pin frost-pin tabular">
+                <span id="pin-window-text">☾ 窗口 --:--</span>
               </div>
 
-              <div class="reasons-card">
-                <div class="reasons-head">
+              <div id="hud-pin-stand" class="hud-pin frost-pin tabular">
+                <span id="pin-stand-text">⌚ 同步 --</span>
+              </div>
+
+              <!-- 卧室姿态/光影微动效切换胶囊 (类似 ∟ Upright / ‿ Lounge / — Flat 180°) -->
+              <div class="suite-mode-bar liquid-glass" role="group" aria-label="卧室微3D场景模式">
+                <button type="button" class="suite-mode-btn active" data-bed-mode="auto">
+                  ● 实时联动
+                </button>
+                <button type="button" class="suite-mode-btn" data-bed-mode="asleep">
+                  — 平躺 180°
+                </button>
+                <button type="button" class="suite-mode-btn" data-bed-mode="just_woke">
+                  ‿ 微光斜倚
+                </button>
+                <button type="button" class="suite-mode-btn" data-bed-mode="awake">
+                  ∟ 晨间靠坐
+                </button>
+              </div>
+            </div>
+
+            <!-- 合规透明推断依据条（展示置信度、新鲜度、依据） -->
+            <div class="telemetry-bar liquid-glass" aria-live="polite">
+              <div class="telemetry-pills">
+                <span id="status-confidence" class="telemetry-badge strong tabular">置信度 --</span>
+                <span id="sync-freshness" class="telemetry-badge tabular">尚无同步记录</span>
+                <span id="sync-detail-mini" class="telemetry-badge muted-text tabular">--</span>
+                <button
+                  id="reasons-toggle"
+                  class="telemetry-expand-btn"
+                  type="button"
+                  aria-expanded="false"
+                >
                   <span>推断依据</span>
-                  <span id="sync-detail-mini" class="muted"></span>
-                </div>
-                <ul id="status-reasons" class="reasons-list"></ul>
+                  <span aria-hidden="true">⌄</span>
+                </button>
               </div>
+              <p id="status-reason-inline" class="reason-inline"></p>
+              <ul id="status-reasons" class="reasons-drawer" hidden></ul>
             </div>
           </div>
 
-          <footer class="stage-footer">
-            <button id="enter-details-button" class="enter-cta" type="button">
-              <span class="enter-cta-main">
-                <strong>进入睡眠看板</strong>
-                <small id="enter-cta-preview">时间轴 · 统计指标 · AI 趋势复盘与建议</small>
-              </span>
-              <span class="enter-cta-arrow" aria-hidden="true">→</span>
-            </button>
-            <p class="stage-disclaimer">
-              当前状态为激进推测（非实时医学监测），所有时刻按访问者时区显示。
-            </p>
-          </footer>
+          <!-- Apple Liquid Glass 核心睡眠三联卡（隐式入口：点击任一卡片进入对应深度看板） -->
+          <div class="home-widgets" aria-label="当日睡眠核心指标">
+            <!-- 1. Apple Sleep Score -->
+            <article
+              id="card-sleep-score"
+              class="widget-card liquid-glass interactive-card"
+              data-open-details="score"
+              role="button"
+              tabindex="0"
+              aria-label="睡眠评分，点击进入详细看板"
+            >
+              <header class="widget-head">
+                <div>
+                  <span class="widget-kicker">APPLE SLEEP INDEX</span>
+                  <span class="widget-title">Sleep Score</span>
+                </div>
+                <span id="home-score-date" class="widget-meta tabular">--</span>
+              </header>
+              <div class="score-widget-body">
+                <div class="score-ring-wrap">
+                  <svg viewBox="0 0 132 132" class="score-ring-svg" aria-hidden="true">
+                    <circle cx="66" cy="66" r="54" class="ring-bg"></circle>
+                    <circle
+                      id="home-score-arc"
+                      cx="66"
+                      cy="66"
+                      r="54"
+                      class="ring-fg score-arc"
+                      transform="rotate(-90 66 66)"
+                    ></circle>
+                    <circle cx="66" cy="66" r="42" class="ring-bg inner"></circle>
+                    <circle
+                      id="home-efficiency-arc"
+                      cx="66"
+                      cy="66"
+                      r="42"
+                      class="ring-fg eff-arc"
+                      transform="rotate(-90 66 66)"
+                    ></circle>
+                  </svg>
+                  <div class="score-ring-center">
+                    <strong id="home-score-val" class="score-big tabular">--</strong>
+                    <span id="home-score-grade" class="score-grade">--</span>
+                  </div>
+                </div>
+                <div id="home-score-factors" class="score-factors"></div>
+              </div>
+            </article>
+
+            <!-- 2. 当天睡眠时间与阶段 -->
+            <article
+              id="card-today-sleep"
+              class="widget-card liquid-glass interactive-card"
+              data-open-details="stages"
+              role="button"
+              tabindex="0"
+              aria-label="当日睡眠时长与阶段，点击进入详细看板"
+            >
+              <header class="widget-head">
+                <div>
+                  <span class="widget-kicker">TODAY'S DURATION</span>
+                  <span class="widget-title">当日睡眠与阶段</span>
+                </div>
+                <span id="home-sleep-window" class="widget-meta tabular">--:-- → --:--</span>
+              </header>
+              <div class="today-sleep-body">
+                <div class="today-duration-row">
+                  <strong id="home-today-duration" class="duration-big tabular">--</strong>
+                  <span id="home-goal-badge" class="delta-pill tabular">--</span>
+                </div>
+                <p id="home-today-sub" class="widget-subnote tabular">--</p>
+                <div id="home-stage-bar" class="apple-stage-bar" aria-label="睡眠阶段比例"></div>
+                <div id="home-stage-legend" class="stage-mini-legend tabular"></div>
+              </div>
+            </article>
+
+            <!-- 3. Sleep Circle 24h 圆环 -->
+            <article
+              id="card-sleep-circle"
+              class="widget-card liquid-glass interactive-card"
+              data-open-details="circadian"
+              role="button"
+              tabindex="0"
+              aria-label="Sleep Circle 24小时节律圆环，点击进入详细看板"
+            >
+              <header class="widget-head">
+                <div>
+                  <span class="widget-kicker">CIRCADIAN DIAL</span>
+                  <span class="widget-title">Sleep Circle</span>
+                </div>
+                <span id="home-alignment-meta" class="widget-meta tabular">节律 --</span>
+              </header>
+              <div class="circle-widget-body">
+                <div class="sleep-dial-wrap">
+                  <svg id="home-sleep-dial" viewBox="0 0 160 160" class="sleep-dial-svg" aria-hidden="true">
+                    <circle cx="80" cy="80" r="64" class="dial-track"></circle>
+                    <g id="dial-hour-ticks" class="dial-ticks"></g>
+                    <path id="dial-habitual-arc" d="" class="dial-habitual"></path>
+                    <g id="dial-session-arcs"></g>
+                    <g id="dial-now-marker">
+                      <circle cx="80" cy="16" r="4.2" class="dial-now-dot"></circle>
+                    </g>
+                    <text x="80" y="32" text-anchor="middle" class="dial-label">00</text>
+                    <text x="131" y="83" text-anchor="middle" class="dial-label">06</text>
+                    <text x="80" y="136" text-anchor="middle" class="dial-label">12</text>
+                    <text x="29" y="83" text-anchor="middle" class="dial-label">18</text>
+                  </svg>
+                  <div class="dial-center-readout">
+                    <span class="dial-center-kicker">睡眠中点</span>
+                    <strong id="home-midpoint-val" class="dial-center-val tabular">--:--</strong>
+                  </div>
+                </div>
+                <div id="home-circle-stats" class="circle-side-metrics tabular"></div>
+              </div>
+            </article>
+          </div>
+
+          <!-- 底部宽幅可拖动近几小时真实睡眠轨迹（Flight Profile + Apple Hypnogram 融合风格） -->
+          <section class="recent-scrubber liquid-glass" aria-label="近几小时真实睡眠时间轴">
+            <header class="scrubber-head">
+              <div
+                id="scrubber-title-trigger"
+                class="scrubber-title-group"
+                data-open-details="timeline"
+                role="button"
+                tabindex="0"
+                title="点击进入全周期时间轴与深度看板"
+              >
+                <span class="scrubber-title">Sleep Profile · 近时段真实睡眠轨迹</span>
+                <span id="scrubber-live-readout" class="scrubber-readout tabular">
+                  拖动滑轨回溯近 48 小时阶段细节并联动 3D 卧室光影
+                </span>
+              </div>
+              <div class="scrubber-controls">
+                <div class="zoom-pills" role="group" aria-label="时间轴缩放">
+                  <button type="button" data-scrub-hours="6">6h</button>
+                  <button type="button" data-scrub-hours="12" class="active">12h</button>
+                  <button type="button" data-scrub-hours="24">24h</button>
+                  <button type="button" data-scrub-hours="48">48h</button>
+                </div>
+                <button
+                  type="button"
+                  class="expand-corner-btn"
+                  data-open-details="timeline"
+                  title="展开完整数据看板"
+                  aria-label="展开完整数据看板"
+                >
+                  ⤢
+                </button>
+              </div>
+            </header>
+
+            <div class="scrubber-lanes-wrap">
+              <div class="scrubber-y-labels" aria-hidden="true">
+                <span>清醒</span>
+                <span>REM</span>
+                <span>核心</span>
+                <span>深睡</span>
+              </div>
+              <div
+                id="recent-strip-viewport"
+                class="scrubber-viewport"
+                tabindex="0"
+                aria-label="左右拖动查看近几小时真实睡眠数据"
+              >
+                <div id="recent-strip-canvas" class="scrubber-canvas"></div>
+              </div>
+            </div>
+          </section>
         </section>
 
-        <!-- 详情页：数据可视化 + AI 分析 + 设置 -->
-        <section id="details-view" class="details-view" aria-label="详细睡眠看板" hidden>
-          <header class="details-topbar">
+        <!-- 第二层：全维算法可视化与交互式图谱 AI 看板 -->
+        <section id="details-view" class="details-view" aria-label="详细睡眠分析看板" hidden>
+          <header class="details-topbar liquid-glass">
             <div class="details-nav-left">
-              <button id="back-to-stage-button" class="back-btn" type="button">
-                <span aria-hidden="true">←</span>
-                <span>返回状态主页</span>
+              <button id="back-to-stage-button" class="glass-back-btn" type="button">
+                <span aria-hidden="true">‹</span>
+                <span>卧室空间</span>
               </button>
-              <div class="mini-status-badge" id="mini-status-badge">
-                <span class="mini-dot" id="mini-status-dot"></span>
+              <div class="mini-live-pill">
+                <span class="mini-live-dot"></span>
                 <span id="mini-status-text">加载中</span>
               </div>
             </div>
-            <div class="actions">
-              <button id="refresh-button" class="icon-btn" type="button">
-                <span class="btn-icon" aria-hidden="true">↻</span>
-                <span>刷新</span>
+
+            <div class="segmented-glass" role="group" aria-label="统计天数范围">
+              <button type="button" data-range="7">7 天</button>
+              <button type="button" data-range="30" class="active">30 天</button>
+              <button type="button" data-range="90">90 天</button>
+            </div>
+
+            <div class="top-actions">
+              <button id="refresh-button" class="circle-glass-btn" type="button" title="刷新数据">
+                <span class="spin-glyph" aria-hidden="true">↻</span>
               </button>
-              <button id="logout-button" class="icon-btn ghost" type="button">退出</button>
+              <button id="logout-button" class="glass-icon-btn subtle" type="button">退出</button>
             </div>
           </header>
 
-          <div class="details-shell">
-            <div class="details-intro">
+          <div class="details-container">
+            <header class="details-hero-row">
               <div>
-                <p class="eyebrow">Apple Health · Cloudflare</p>
-                <h2>睡眠数据与趋势分析</h2>
-                <p id="timezone-line" class="muted"></p>
+                <p class="section-eyebrow">Apple Health · Multi-Metric Telemetry</p>
+                <h2>全维睡眠节律与深度复盘</h2>
+                <p id="timezone-line" class="muted-line tabular"></p>
               </div>
-              <div class="sync-summary-pill" id="sync-summary-pill">
-                <span id="sync-detail"></span>
+              <div class="coverage-pill-box liquid-glass">
+                <span id="range-note" class="tabular">--</span>
+                <small id="sync-detail" class="tabular">--</small>
               </div>
-            </div>
+            </header>
 
-            <section class="toolbar" aria-label="时间范围">
-              <div class="segmented" role="group" aria-label="选择天数">
-                <button type="button" data-range="7">7 天</button>
-                <button type="button" data-range="30">30 天</button>
-                <button type="button" data-range="90" class="active">90 天</button>
+            <!-- 6维全量算法指标矩阵 -->
+            <section id="stats-grid" class="kpi-grid" aria-label="核心睡眠算法指标"></section>
+
+            <!-- 交互式视觉化 AI 趋势洞察图谱（以图表/对比卡为主，告别纯文字墙） -->
+            <section id="section-ai" class="glass-panel liquid-glass">
+              <div class="panel-header">
+                <div>
+                  <span class="panel-kicker">Workers AI · Interactive Visual Insight</span>
+                  <h3>AI 趋势洞察图谱</h3>
+                </div>
+                <div class="ai-header-controls">
+                  <div class="segmented-glass small" role="group" aria-label="AI分析周期">
+                    <button type="button" data-analysis="daily" class="active">每日</button>
+                    <button type="button" data-analysis="weekly">每周</button>
+                    <button type="button" data-analysis="monthly">每月</button>
+                  </div>
+                  <button id="regenerate-ai-btn" class="glass-chip-btn" type="button">
+                    ↻ 更新洞察
+                  </button>
+                </div>
               </div>
-              <p id="range-note" class="muted"></p>
+              <div id="analysis-studio" class="analysis-studio"></div>
             </section>
 
-            <section id="stats-grid" class="stats-grid" aria-label="睡眠统计"></section>
+            <!-- 双联深度结构图：每日阶段堆叠 + 入睡-起床浮动胶囊与睡眠中点漂移 -->
+            <div id="section-stages" class="bento-two">
+              <section class="glass-panel liquid-glass">
+                <div class="panel-header">
+                  <div>
+                    <span class="panel-kicker">Sleep Architecture</span>
+                    <h3>每日阶段堆叠与 7 日移动均线</h3>
+                    <p class="panel-sub">深睡 / REM / 核心 / 夜间清醒堆叠，虚线为目标时长（缺失日留空不计 0h）。</p>
+                  </div>
+                </div>
+                <div id="architecture-chart" class="chart-stage"></div>
+              </section>
 
-            <section class="panel">
-              <div class="panel-head">
+              <section id="section-circadian" class="glass-panel liquid-glass">
+                <div class="panel-header">
+                  <div>
+                    <span class="panel-kicker">Circadian Drift</span>
+                    <h3>入睡—起床浮动胶囊与睡眠中点轨迹</h3>
+                    <p class="panel-sub">胶囊上下端对应入睡与起床时刻，亮色连线追踪每晚睡眠中点漂移。</p>
+                  </div>
+                </div>
+                <div id="drift-chart" class="chart-stage"></div>
+              </section>
+            </div>
+
+            <!-- 三联科学算法图：五维雷达 + 24h生物钟入睡概率密度曲线 + 星期节律与社交时差 -->
+            <div class="bento-three">
+              <section id="section-score" class="glass-panel liquid-glass">
+                <div class="panel-header">
+                  <div>
+                    <span class="panel-kicker">5-Axis Biometrics</span>
+                    <h3>五维睡眠健康雷达</h3>
+                    <p class="panel-sub">所选周期对比 90 天个人基线。</p>
+                  </div>
+                </div>
+                <div id="radar-chart" class="chart-compact"></div>
+              </section>
+
+              <section class="glass-panel liquid-glass">
+                <div class="panel-header">
+                  <div>
+                    <span class="panel-kicker">Phase Density</span>
+                    <h3>24 小时睡眠概率密度曲线</h3>
+                    <p class="panel-sub">统计全天每半小时处于睡眠状态的真实历史概率。</p>
+                  </div>
+                </div>
+                <div id="density-chart" class="chart-compact"></div>
+              </section>
+
+              <section class="glass-panel liquid-glass">
+                <div class="panel-header">
+                  <div>
+                    <span class="panel-kicker">Social Jetlag &amp; Weekly</span>
+                    <h3>星期分布与周末社交时差</h3>
+                    <p class="panel-sub">周一至周日实睡均值及工作日/周末中点偏移。</p>
+                  </div>
+                </div>
+                <div id="weekday-chart" class="chart-compact"></div>
+              </section>
+            </div>
+
+            <!-- 多日 24h 睡眠光栅时间轴 + 单日睡眠结构检查器 -->
+            <section id="section-timeline" class="glass-panel liquid-glass">
+              <div class="panel-header">
                 <div>
-                  <h3>24 小时睡眠时间轴</h3>
-                  <p>色块为睡眠片段（悬停或点击行查看详情），浅色带为 00:00–08:00 理想窗口。</p>
+                  <span class="panel-kicker">24-Hour Actigram</span>
+                  <h3>多日 24 小时昼夜节律光栅</h3>
+                  <p class="panel-sub">浅色带为理想睡眠窗口；点击任意日期行展开当晚阶段结构剖析。</p>
                 </div>
               </div>
               <div id="timeline-inspector" class="timeline-inspector" hidden></div>
               <div class="timeline-axis-row" aria-hidden="true">
                 <span></span>
                 <div class="axis">
-                  <span>0时</span><span>6时</span><span>12时</span><span>18时</span><span>24时</span>
+                  <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
                 </div>
                 <span></span>
               </div>
               <div id="timeline" class="timeline"></div>
             </section>
 
-            <div class="charts-split">
-              <section class="panel">
-                <div class="panel-head">
+            <!-- 时长×效率×恢复度气泡图 + 快捷指令事件流水与接口配置 -->
+            <div class="bento-two">
+              <section class="glass-panel liquid-glass">
+                <div class="panel-header">
                   <div>
-                    <h3>每日实睡时长（近 30 天）</h3>
-                    <p>按中午到次日中午划分睡眠日，虚线为 8 小时目标；缺失日留空不计为 0 小时。</p>
+                    <span class="panel-kicker">Correlation Matrix</span>
+                    <h3>时长 × 睡眠效率 × 恢复度气泡分布</h3>
+                    <p class="panel-sub">横轴为实睡时长，纵轴为效率%，气泡半径代表深睡+REM恢复时长。</p>
                   </div>
                 </div>
-                <div id="trend" class="trend"></div>
+                <div id="scatter-chart" class="chart-compact"></div>
               </section>
 
-              <section class="panel">
-                <div class="panel-head">
+              <section class="glass-panel liquid-glass">
+                <div class="panel-header">
                   <div>
-                    <h3>主睡眠入睡时刻分布（近 30 天）</h3>
-                    <p>观察近期入睡是否出现熬夜后移或昼夜漂移，虚线为目标入睡时刻。</p>
+                    <span class="panel-kicker">iOS Shortcuts Bridge</span>
+                    <h3>快捷指令同步与事件流水</h3>
+                    <p class="panel-sub">最近触发的睡/醒信号及 iPhone 自动化同步配置。</p>
                   </div>
+                  <button id="event-setup-button" class="glass-chip-btn" type="button" aria-expanded="false">
+                    接口配置
+                  </button>
                 </div>
-                <div id="onset-chart" class="onset-chart"></div>
+                <div id="recent-events-list" class="events-stream"></div>
+                <div id="event-setup" class="setup-panel" hidden></div>
               </section>
             </div>
 
-            <section class="panel analysis-panel">
-              <div class="panel-head">
-                <div>
-                  <h3>AI 趋势分析与建议</h3>
-                  <p>严格基于服务端计算的确定性指标生成，不做医疗诊断或药物建议。</p>
-                </div>
-                <div class="segmented" role="group" aria-label="分析周期">
-                  <button type="button" data-analysis="daily" class="active">每日</button>
-                  <button type="button" data-analysis="weekly">每周</button>
-                  <button type="button" data-analysis="monthly">每月</button>
-                </div>
-              </div>
-              <article id="analysis" class="analysis"></article>
-            </section>
-
-            <section class="setup-box">
-              <button id="event-setup-button" class="icon-btn" type="button" aria-expanded="false">
-                <span>快捷指令同步与事件推送设置</span>
-              </button>
-              <div id="event-setup" class="setup-panel" hidden></div>
-            </section>
-
             <footer class="details-footer">
-              <p>状态为激进推测，可能误判；页面同时展示依据和数据新鲜度。所有时刻按访问者时区显示。</p>
+              <p>
+                说明：当前状态为激进推测，同时展示置信度、推断依据与数据新鲜度；缺失日期按未记录留空，绝不计为 0 小时；AI 分析仅引用服务端确定性统计指标，不做医疗诊断。所有时间按访问者时区显示。
+              </p>
             </footer>
           </div>
         </section>
       </div>
 
       <div id="loading" class="loading-screen">
-        <div class="loading-pulse" aria-hidden="true"></div>
-        <p id="loading-text">正在同步睡眠观测台…</p>
+        <div class="glass-loader" aria-hidden="true"></div>
+        <p id="loading-text">正在构建微 3D 睡眠空间…</p>
       </div>
     </main>
 
-    <div id="tooltip" class="floating-tooltip" role="status" hidden></div>
-    <script src="/app.js" defer></script>
+    <div id="tooltip" class="floating-tooltip liquid-glass" role="status" hidden></div>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>
