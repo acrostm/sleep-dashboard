@@ -459,16 +459,20 @@ test("parseHealthIngest deduplicates and summarizes multi-metric Apple Health te
       heart_rate: [
         "2026-12-02T20:00:00-08:00|2026-12-02T20:00:00-08:00|72|bpm",
         "2026-12-02T20:01:00-08:00|2026-12-02T20:01:00-08:00|0|bpm",
+        "2026-12-02T20:02:00-08:00|2026-12-02T20:02:00-08:00|1068.4|bpm",
       ].join("\n"),
+      blood_oxygen: "2026-12-02T20:00:00-08:00|2026-12-02T20:00:00-08:00|0.98|%",
       steps: "2026-12-02T20:00:00-08:00|2026-12-02T20:05:00-08:00|0|count",
     },
     { fallbackTimeZone: "America/Vancouver" },
   );
-  assert.equal(perMetric.length, 2); // 0 bpm dropped, 0 steps kept
+  assert.equal(perMetric.length, 3); // 0 bpm and 1068.4 bpm dropped; 0.98 -> 98%
   assert.equal(perMetric[0].metricType, "heart_rate");
   assert.equal(perMetric[0].value, 72);
-  assert.equal(perMetric[1].metricType, "steps");
-  assert.equal(perMetric[1].value, 0);
+  assert.equal(perMetric[1].metricType, "blood_oxygen");
+  assert.equal(perMetric[1].value, 98);
+  assert.equal(perMetric[2].metricType, "steps");
+  assert.equal(perMetric[2].value, 0);
 });
 
 
