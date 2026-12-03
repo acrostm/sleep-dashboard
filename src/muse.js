@@ -100,6 +100,31 @@ export async function computePeriodSnapshots(sessions, settings, now = new Date(
   return { groups, snapshots };
 }
 
+export function computeMuseWatermark({
+  now = new Date(),
+  ownerTimeZone = "UTC",
+  sessions = [],
+  latestEvent = null,
+  healthSignals = null,
+} = {}) {
+  let latestSessionEndUtc = 0;
+  let latestSessionUpdatedAt = 0;
+  for (const s of sessions) {
+    if (Number(s.endUtc) > latestSessionEndUtc) latestSessionEndUtc = Number(s.endUtc);
+    if (Number(s.updatedAt) > latestSessionUpdatedAt) latestSessionUpdatedAt = Number(s.updatedAt);
+  }
+  return {
+    fetchedAt: Math.floor(now.getTime() / 1000),
+    ownerTimeZone,
+    latestSessionEndUtc,
+    latestSessionUpdatedAt,
+    latestEventAt: Number(latestEvent?.occurredAt || 0),
+    stepsToday: Number.isFinite(healthSignals?.realtime?.stepsToday)
+      ? healthSignals.realtime.stepsToday
+      : null,
+  };
+}
+
 export async function buildMuseContext({
   now = new Date(),
   settings,
@@ -166,7 +191,15 @@ export async function buildMuseContext({
   }
 
   const nowSec = Math.floor(now.getTime() / 1000);
+  const contextWatermark = computeMuseWatermark({
+    now,
+    ownerTimeZone,
+    sessions,
+    latestEvent,
+    healthSignals,
+  });
   const latestSyncAt = sync?.sourceLatestAt || sync?.finishedAt || null;
+  const latestSleepDataAt = sync?.dataLatestAt || contextWatermark.latestSessionUpdatedAt || null;
   const latestSessionEndUtc = status.latestSession?.endUtc
     ? Math.floor(Date.parse(status.latestSession.endUtc) / 1000)
     : null;
@@ -183,6 +216,7 @@ export async function buildMuseContext({
     localClock: formatClockMinutes(minutesOfDayInTimeZone(now, ownerTimeZone)),
     localMinutesOfDay: Math.round(minutesOfDayInTimeZone(now, ownerTimeZone)),
     hoursSinceLastSync: latestSyncAt ? round((nowSec - latestSyncAt) / 3600) : null,
+    hoursSinceLastSleepDataAt: latestSleepDataAt ? round((nowSec - latestSleepDataAt) / 3600) : null,
     hoursSinceLastSessionEnd: latestSessionEndUtc ? round((nowSec - latestSessionEndUtc) / 3600) : null,
     minutesSinceLastEvent: latestEvent?.occurredAt ? Math.round((nowSec - latestEvent.occurredAt) / 60) : null,
     recent3DayAvgAsleepHours,
@@ -196,6 +230,7 @@ export async function buildMuseContext({
     generatedAt: now.toISOString(),
     ownerTimeZone,
     localTime: now.toLocaleString("zh-CN", { timeZone: ownerTimeZone, hour12: false }),
+    contextWatermark,
     timingSignals,
     healthSignals,
     deterministicStatus: status,
@@ -212,47 +247,69 @@ export async function buildMuseContext({
   };
 }
 
-export function normalizeMusePublishPayload(body, { nowSec, snapshots }) {
+export function normalizeMusePublishPayload(body, { nowSec, snapshots, currentWatermark = null }) {
   const defaultModel = String(body?.model || "muse").trim().slice(0, 80) || "muse";
   let statusAssessment = null;
+  let statusStaleReason = null;
 
+  const incomingWatermark =
+    body?.contextWatermark && typeof body.contextWatermark === "object" ? body.contextWatermark : null;
   const rawStatus = body?.statusAssessment || body?.status || null;
-  if (rawStatus && typeof rawStatus === "object") {
-    const state = VALID_SLEEP_STATES.has(rawStatus.state) ? rawStatus.state : "unknown";
-    let probPct = Number(rawStatus.sleepProbability);
-    let conf = Number(rawStatus.confidence);
 
-    if (Number.isFinite(probPct)) {
-      probPct = Math.max(0, Math.min(100, Math.round(probPct)));
-      if (!Number.isFinite(conf)) {
-        const isSleepingState = state === "asleep" || state === "likely_asleep";
-        conf = (isSleepingState ? probPct : 100 - probPct) / 100;
+  if (rawStatus && typeof rawStatus === "object") {
+    // Detect mid-inference race: a new sleep session or wake/sleep event arrived after Muse fetched /context
+    if (incomingWatermark && currentWatermark) {
+      const expEnd = Number(incomingWatermark.latestSessionEndUtc);
+      const expEv = Number(incomingWatermark.latestEventAt);
+      if (Number.isFinite(expEnd) && currentWatermark.latestSessionEndUtc !== expEnd) {
+        statusStaleReason = "newer_sleep_session_arrived";
+      } else if (Number.isFinite(expEv) && currentWatermark.latestEventAt > expEv) {
+        statusStaleReason = "newer_sleep_event_arrived";
       }
-    } else if (Number.isFinite(conf)) {
-      conf = Math.max(0.05, Math.min(0.99, conf));
-      const isSleepingState = state === "asleep" || state === "likely_asleep";
-      probPct = Math.round((isSleepingState ? conf : 1 - conf) * 100);
-    } else {
-      conf = state === "asleep" || state === "awake" ? 0.85 : 0.7;
-      probPct = state === "asleep" || state === "likely_asleep" ? 80 : 15;
     }
 
-    conf = Math.max(0.05, Math.min(0.99, Math.round(conf * 100) / 100));
-    const validMinutes = Math.max(15, Math.min(720, Number(rawStatus.validMinutes) || 180));
-    const reasons = Array.isArray(rawStatus.reasons)
-      ? rawStatus.reasons.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 5)
-      : [];
+    if (!statusStaleReason) {
+      const state = VALID_SLEEP_STATES.has(rawStatus.state) ? rawStatus.state : "unknown";
+      let probPct = Number(rawStatus.sleepProbability);
+      let conf = Number(rawStatus.confidence);
 
-    statusAssessment = {
-      state,
-      label: String(rawStatus.label || DEFAULT_STATE_LABELS[state] || "未知").trim().slice(0, 32),
-      confidence: conf,
-      sleepProbability: probPct,
-      reasons,
-      model: String(rawStatus.model || defaultModel).trim().slice(0, 80) || defaultModel,
-      generatedAt: nowSec,
-      expiresAt: nowSec + validMinutes * 60,
-    };
+      if (Number.isFinite(probPct)) {
+        probPct = Math.max(0, Math.min(100, Math.round(probPct)));
+        if (!Number.isFinite(conf)) {
+          const isSleepingState = state === "asleep" || state === "likely_asleep";
+          conf = (isSleepingState ? probPct : 100 - probPct) / 100;
+        }
+      } else if (Number.isFinite(conf)) {
+        conf = Math.max(0.05, Math.min(0.99, conf));
+        const isSleepingState = state === "asleep" || state === "likely_asleep";
+        probPct = Math.round((isSleepingState ? conf : 1 - conf) * 100);
+      } else {
+        conf = state === "asleep" || state === "awake" ? 0.85 : 0.7;
+        probPct = state === "asleep" || state === "likely_asleep" ? 80 : 15;
+      }
+
+      conf = Math.max(0.05, Math.min(0.99, Math.round(conf * 100) / 100));
+      const defaultTtl = state === "just_woke" ? 45 : 90;
+      const validMinutes = Math.max(15, Math.min(240, Number(rawStatus.validMinutes) || defaultTtl));
+      const reasons = Array.isArray(rawStatus.reasons)
+        ? rawStatus.reasons.map((r) => String(r || "").trim()).filter(Boolean).slice(0, 5)
+        : [];
+
+      const wm = currentWatermark || incomingWatermark;
+      statusAssessment = {
+        state,
+        label: String(rawStatus.label || DEFAULT_STATE_LABELS[state] || "未知").trim().slice(0, 32),
+        confidence: conf,
+        sleepProbability: probPct,
+        reasons,
+        model: String(rawStatus.model || defaultModel).trim().slice(0, 80) || defaultModel,
+        generatedAt: nowSec,
+        expiresAt: nowSec + validMinutes * 60,
+        basedOnSessionEndUtc: Number.isFinite(wm?.latestSessionEndUtc) ? wm.latestSessionEndUtc : null,
+        basedOnEventAt: Number.isFinite(wm?.latestEventAt) ? wm.latestEventAt : null,
+        basedOnStepsToday: Number.isFinite(wm?.stepsToday) ? wm.stepsToday : null,
+      };
+    }
   }
 
   const rawAnalyses = body?.analyses;
@@ -295,24 +352,50 @@ export function normalizeMusePublishPayload(body, { nowSec, snapshots }) {
     });
   }
 
-  return { statusAssessment, analyses };
+  return { statusAssessment, statusStaleReason, analyses };
 }
 
 export function mergeMuseStatusOverride(
   deterministicStatus,
   museStatus,
-  { nowSec, latestSessionEndUtc = 0, latestEventAt = 0 } = {},
+  {
+    nowSec,
+    latestSessionEndUtc = 0,
+    latestEventAt = 0,
+    stepsAfterAssessment = 0,
+    stepsToday = null,
+  } = {},
 ) {
   if (!museStatus || typeof museStatus !== "object") return deterministicStatus;
   if (!Number.isFinite(museStatus.expiresAt) || nowSec > museStatus.expiresAt) {
     return deterministicStatus;
   }
-  // If newer sleep data or shortcut event arrived after Muse's assessment, yield to real-time deterministic inference
+  // Invalidate whenever newer sleep session or event arrived after Muse assessed—even if the
+  // session's biological wake time (endUtc) is earlier than Muse's generatedAt due to Watch/Shortcut lag.
   if (
     (Number.isFinite(latestSessionEndUtc) && latestSessionEndUtc > museStatus.generatedAt) ||
-    (Number.isFinite(latestEventAt) && latestEventAt > museStatus.generatedAt)
+    (Number.isFinite(museStatus.basedOnSessionEndUtc) &&
+      Number.isFinite(latestSessionEndUtc) &&
+      latestSessionEndUtc !== museStatus.basedOnSessionEndUtc) ||
+    (Number.isFinite(latestEventAt) && latestEventAt > museStatus.generatedAt) ||
+    (Number.isFinite(museStatus.basedOnEventAt) &&
+      Number.isFinite(latestEventAt) &&
+      latestEventAt !== museStatus.basedOnEventAt)
   ) {
     return deterministicStatus;
+  }
+
+  // Contradictory physiological signal: if Muse assessed sleeping, but new walking steps arrive afterward, invalidate immediately.
+  const claimsSleeping = museStatus.state === "asleep" || museStatus.state === "likely_asleep";
+  if (claimsSleeping) {
+    const walkedSince = Number.isFinite(stepsAfterAssessment) && stepsAfterAssessment >= 30;
+    const walkedDelta =
+      Number.isFinite(stepsToday) &&
+      Number.isFinite(museStatus.basedOnStepsToday) &&
+      stepsToday - museStatus.basedOnStepsToday >= 50;
+    if (walkedSince || walkedDelta) {
+      return deterministicStatus;
+    }
   }
 
   const ageMin = Math.max(0, Math.round((nowSec - museStatus.generatedAt) / 60));

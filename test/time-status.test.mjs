@@ -481,5 +481,194 @@ test("parseHealthIngest deduplicates and summarizes multi-metric Apple Health te
   assert.equal(perMetric[2].value, 0);
 });
 
+test("muse watermark and step guards prevent stale likely_asleep override across belated syncs", async () => {
+  const settings = {
+    ownerTimeZone: "America/Vancouver",
+    targetSleepMinutes: 480,
+    targetBedtime: "23:30",
+    syncIntervalMinutes: 30,
+  };
+  const prevEndUtc = Math.floor(Date.parse("2026-12-02T15:00:00.000Z") / 1000); // Dec 2 07:00
+  const prevSession = {
+    id: "prev-dec2",
+    startUtc: prevEndUtc - 7 * 3600,
+    endUtc: prevEndUtc,
+    updatedAt: prevEndUtc + 300,
+    asleepSec: 7 * 3600,
+    inBedSec: 7.5 * 3600,
+    coreSec: 4 * 3600,
+    deepSec: 1.5 * 3600,
+    remSec: 1.5 * 3600,
+    awakeSec: 1800,
+    efficiency: 93.3,
+    qualityScore: 86,
+  };
+
+  // 07:06 local time on Dec 3 before Apple Watch finalizes the overnight sleep session
+  const assessTime = new Date("2026-12-03T15:06:00.000Z");
+  const assessSec = Math.floor(assessTime.getTime() / 1000);
+  const ctx = await buildMuseContext({
+    now: assessTime,
+    settings,
+    sessions: [prevSession],
+    sync: {
+      lastSyncAt: assessSec - 144, // 0.04h ago from health telemetry
+      lastSleepDataAt: prevEndUtc + 300, // sleep data still stale from yesterday
+    },
+    healthSamples: [
+      {
+        metricType: "steps",
+        startUtc: assessSec - 300,
+        endUtc: assessSec - 60,
+        value: 0,
+        unit: "count",
+      },
+    ],
+  });
+
+  assert.equal(ctx.contextWatermark.latestSessionEndUtc, prevEndUtc);
+  assert.equal(ctx.contextWatermark.stepsToday, 0);
+  assert.ok(ctx.timingSignals.hoursSinceLastSleepDataAt > 20);
+
+  const { snapshots } = await computePeriodSnapshots([prevSession], settings, assessTime);
+  const published = normalizeMusePublishPayload(
+    {
+      model: "muse-pro",
+      contextWatermark: ctx.contextWatermark,
+      statusAssessment: {
+        state: "likely_asleep",
+        sleepProbability: 82,
+        validMinutes: 90,
+        reasons: ["距离上次睡眠记录已过 24 小时且暂无步数"],
+      },
+      analyses: {
+        daily: {
+          summary: "前一日睡眠 7.0 小时。",
+          bodyMd: "## 结论\n- 前一日实睡 7.0 小时",
+        },
+      },
+    },
+    {
+      nowSec: assessSec,
+      snapshots,
+      currentWatermark: ctx.contextWatermark,
+    },
+  );
+
+  assert.equal(published.statusStaleReason, null);
+  assert.equal(published.statusAssessment.basedOnSessionEndUtc, prevEndUtc);
+  assert.equal(published.statusAssessment.basedOnStepsToday, 0);
+
+  // Unchanged re-sync with tiny step count preserves active Muse override
+  const preserved = mergeMuseStatusOverride(ctx.deterministicStatus, published.statusAssessment, {
+    nowSec: assessSec + 60,
+    latestSessionEndUtc: prevEndUtc,
+    latestEventAt: 0,
+    stepsAfterAssessment: 10,
+    stepsToday: 10,
+  });
+  assert.equal(preserved.state, "likely_asleep");
+  assert.equal(preserved.aiSource, "muse-pro");
+
+  // Contradictory walking after assessment immediately invalidates likely_asleep
+  const invalidatedByRecentSteps = mergeMuseStatusOverride(
+    ctx.deterministicStatus,
+    published.statusAssessment,
+    {
+      nowSec: assessSec + 180,
+      latestSessionEndUtc: prevEndUtc,
+      latestEventAt: 0,
+      stepsAfterAssessment: 30,
+      stepsToday: 30,
+    },
+  );
+  assert.equal(invalidatedByRecentSteps.aiSource, undefined);
+
+  const invalidatedByTodayDelta = mergeMuseStatusOverride(
+    ctx.deterministicStatus,
+    published.statusAssessment,
+    {
+      nowSec: assessSec + 180,
+      latestSessionEndUtc: prevEndUtc,
+      latestEventAt: 0,
+      stepsAfterAssessment: 0,
+      stepsToday: 55,
+    },
+  );
+  assert.equal(invalidatedByTodayDelta.aiSource, undefined);
+
+  // Overnight session (22:24-06:32) uploads at 07:10; note endUtc (06:32) < generatedAt (07:06)
+  const checkTime = new Date("2026-12-03T15:10:00.000Z"); // Dec 3 07:10
+  const checkSec = Math.floor(checkTime.getTime() / 1000);
+  const overnightSession = {
+    id: "overnight-dec3",
+    startUtc: Math.floor(Date.parse("2026-12-03T06:24:00.000Z") / 1000), // Dec 2 22:24
+    endUtc: Math.floor(Date.parse("2026-12-03T14:32:00.000Z") / 1000), // Dec 3 06:32
+    asleepSec: 7.8 * 3600,
+    inBedSec: 8.1 * 3600,
+    coreSec: 4.5 * 3600,
+    deepSec: 1.6 * 3600,
+    remSec: 1.7 * 3600,
+    awakeSec: 1080,
+    efficiency: 96.3,
+    qualityScore: 91,
+  };
+  assert.ok(overnightSession.endUtc < published.statusAssessment.generatedAt);
+
+  const deterministicAfterSync = inferSleepStatus({
+    now: checkTime,
+    ownerTimeZone: "America/Vancouver",
+    sessions: [overnightSession],
+  });
+  assert.equal(deterministicAfterSync.state, "just_woke");
+
+  const invalidatedByBelatedSession = mergeMuseStatusOverride(
+    deterministicAfterSync,
+    published.statusAssessment,
+    {
+      nowSec: checkSec,
+      latestSessionEndUtc: overnightSession.endUtc,
+      latestEventAt: 0,
+      stepsAfterAssessment: 0,
+      stepsToday: 0,
+    },
+  );
+  assert.equal(invalidatedByBelatedSession.aiSource, undefined);
+  assert.equal(invalidatedByBelatedSession.state, "just_woke");
+
+  // Mid-inference race: sleep arrived between /context fetch and /publish POST
+  const currentWatermark = {
+    ...ctx.contextWatermark,
+    latestSessionEndUtc: overnightSession.endUtc,
+  };
+  const midRace = normalizeMusePublishPayload(
+    {
+      model: "muse-pro",
+      contextWatermark: ctx.contextWatermark,
+      statusAssessment: {
+        state: "likely_asleep",
+        sleepProbability: 85,
+        validMinutes: 90,
+        reasons: ["未见到昨夜记录"],
+      },
+      analyses: {
+        daily: {
+          summary: "前一日睡眠 7.0 小时。",
+          bodyMd: "## 结论\n- 前一日实睡 7.0 小时",
+        },
+      },
+    },
+    {
+      nowSec: checkSec,
+      snapshots,
+      currentWatermark,
+    },
+  );
+  assert.equal(midRace.statusStaleReason, "newer_sleep_session_arrived");
+  assert.equal(midRace.statusAssessment, null);
+  assert.equal(midRace.analyses.length, 1);
+});
+
+
 
 

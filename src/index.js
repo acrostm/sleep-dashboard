@@ -16,6 +16,7 @@ import { parseHealthIngest, summarizeHealthSignals } from "./health.js";
 import {
   MUSE_STATUS_SETTING_KEY,
   buildMuseContext,
+  computeMuseWatermark,
   computePeriodSnapshots,
   mergeMuseStatusOverride,
   normalizeMusePublishPayload,
@@ -490,14 +491,32 @@ async function handleMusePublish(request, env) {
   const now = new Date();
   const nowSec = Math.floor(now.getTime() / 1000);
   const sinceUtc = nowSec - 130 * 24 * 60 * 60;
-  const [settings, sessions] = await Promise.all([
+  const healthSinceUtc = nowSec - 48 * 3600;
+  const [settings, sessions, latestEvent, healthSamples] = await Promise.all([
     getSettings(env),
     getSessions(env, { sinceUtc, limit: 3000 }),
+    getLatestSleepEvent(env),
+    getHealthSamples(env, { sinceUtc: healthSinceUtc, limit: 2000 }),
   ]);
+  const healthSignals = summarizeHealthSignals(healthSamples, {
+    now,
+    ownerTimeZone: settings.ownerTimeZone,
+  });
+  const currentWatermark = computeMuseWatermark({
+    now,
+    ownerTimeZone: settings.ownerTimeZone,
+    sessions,
+    latestEvent,
+    healthSignals,
+  });
   const { snapshots } = await computePeriodSnapshots(sessions, settings, now);
-  const { statusAssessment, analyses } = normalizeMusePublishPayload(body, { nowSec, snapshots });
+  const { statusAssessment, statusStaleReason, analyses } = normalizeMusePublishPayload(body, {
+    nowSec,
+    snapshots,
+    currentWatermark,
+  });
 
-  if (!statusAssessment && !analyses.length) {
+  if (!statusAssessment && !statusStaleReason && !analyses.length) {
     return json({ error: "Provide statusAssessment and/or analyses" }, 400);
   }
 
@@ -538,6 +557,7 @@ async function handleMusePublish(request, env) {
   return json({
     ok: true,
     statusUpdated: Boolean(statusAssessment),
+    statusStaleReason,
     sleepProbability: statusAssessment?.sleepProbability ?? null,
     expiresAt: statusAssessment?.expiresAt ?? null,
     updatedAnalyses: analyses.map((a) => a.periodType),
@@ -581,17 +601,24 @@ async function handleDashboard(request, env) {
     ownerTimeZone: settings.ownerTimeZone,
     event: latestEvent,
   });
+  const health = summarizeHealthSignals(healthSamples, {
+    now,
+    ownerTimeZone: settings.ownerTimeZone,
+  });
   const latestSessionEndUtc = statusSessions.length
     ? Math.max(...statusSessions.map((s) => s.endUtc || 0))
+    : 0;
+  const stepsAfterAssessment = museStatus?.generatedAt
+    ? healthSamples
+        .filter((s) => s.metricType === "steps" && s.startUtc >= museStatus.generatedAt)
+        .reduce((sum, s) => sum + (Number(s.value) || 0), 0)
     : 0;
   const status = mergeMuseStatusOverride(deterministicStatus, museStatus, {
     nowSec,
     latestSessionEndUtc,
     latestEventAt: latestEvent?.occurredAt || 0,
-  });
-  const health = summarizeHealthSignals(healthSamples, {
-    now,
-    ownerTimeZone: settings.ownerTimeZone,
+    stepsAfterAssessment,
+    stepsToday: health?.realtime?.stepsToday ?? null,
   });
 
   return json({

@@ -25,11 +25,12 @@ curl -sS -H "Authorization: Bearer $SLEEP_DASHBOARD_TOKEN" \
 
 Key fields returned:
 - `ownerTimeZone`, `localTime`: owner's current local timezone & clock.
-- `timingSignals`: elapsed hours since last sync (`hoursSinceLastSync`), elapsed hours since last sleep ended (`hoursSinceLastSessionEnd`), minutes since last Shortcut event (`minutesSinceLastEvent`), `localClock`, `recent3DayAvgAsleepHours`, `recent3DayDebtHours`, `weeklyOnsetStdMinutes`, `weeklyAvgOnset`, `weeklyAvgWake`.
+- `contextWatermark`: snapshot watermark of D1 sleep/event state when fetched—always pass this object back in `POST /api/ingest/muse/publish` so the server automatically rejects stale status writes if a new Shortcut sync arrived while you were thinking.
+- `timingSignals`: elapsed hours since last sync (`hoursSinceLastSync`), elapsed hours since last sleep data upload (`hoursSinceLastSleepDataAt`), elapsed hours since last sleep ended (`hoursSinceLastSessionEnd`), minutes since last Shortcut event (`minutesSinceLastEvent`), `localClock`, `recent3DayAvgAsleepHours`, `recent3DayDebtHours`, `weeklyOnsetStdMinutes`, `weeklyAvgOnset`, `weeklyAvgWake`.
 - `deterministicStatus`: heuristic baseline (`state`, `label`, `confidence`, `reasons`, `habitualWindow`, `latestSession`, `latestEvent`, `freshness`).
 - `recentEvents`: recent iPhone Shortcut events (`bedtime_start`, `wake_up`, `sleep_focus_on`, `charging_on`, etc.).
 - `recentDays`: last 14 sleep days (`date`, `asleepHours`, `inBedHours`, `efficiency`, `qualityScore`, `deepMinutes`, `remMinutes`, `coreMinutes`, `awakeMinutes`, `mainOnsetLocal`, `mainWakeLocal`, `sessions`).
-- `healthSignals`: full Apple Health telemetry synced from iPhone (`realtime` with `stepsLast1h`, `stepsLast3h`, `stepsToday`, `latestHeartRate`, `hrAvgLast2h`, `hrMinLast2h`, `latestRestingHr`, `latestHrv`, `latestRespiratoryRate`, `latestBloodOxygen`, `latestWristTemp`, `lastWorkout`; plus `dailyHealth` 14-day table for correlating daytime activity/HRV/exercise with sleep quality).
+- `healthSignals`: full Apple Health telemetry synced from iPhone (`realtime` with `stepsLast1h`, `stepsLast3h`, `stepsToday`, `latestHeartRate`, `hrAvgLast2h`, `hrMinLast2h`, `latestRestingHr`, `latestHrv`, `latestRespiratoryRate`, `latestBloodOxygen`, `latestWristTemp`, `lastWorkout`; plus `dailyHealth` 30-day table for correlating daytime activity/HRV/exercise with sleep quality).
 - `periods`: server-computed `daily` (1d), `weekly` (7d), and `monthly` (30d) summaries with `metrics` and `baseline` comparison.
 
 ---
@@ -41,16 +42,16 @@ Use your full reasoning capability across **6 complementary criteria** (instead 
 1. **Circadian Window & Regularity**: Compare `timingSignals.localClock` with `habitualWindow` and `weeklyAvgOnset` / `weeklyAvgWake`. Factor in `weeklyOnsetStdMinutes` (if std is small, e.g. <30m, bedtime is highly predictable; if large, be more nuanced).
 2. **Homeostatic Sleep Drive (Time Awake + Sleep Debt)**: Check `hoursSinceLastSessionEnd` and `recent3DayDebtHours`. After 15–17+ hours awake or accumulated sleep debt, probability of falling asleep early rises; right after an 8h+ recovery sleep or daytime nap, probability of sleeping soon drops.
 3. **Shortcut Event Chain**: Inspect `recentEvents` (`bedtime_start`, `sleep_focus_on`, `wake_up`, `charging_on`) and `minutesSinceLastEvent`. Recent `bedtime_start` / `sleep_focus_on` without a later `wake_up` strongly raises sleep probability; a recent `wake_up` resets it.
-4. **Session Continuation vs Completion**: Check `latestSession` end time—did a sleep session just end (`just_woke`), or has there been no sync during the middle of the night because iPhone is locked/idle while sleeping?
-5. **Data Freshness Calibration**: Weigh `hoursSinceLastSync` into `confidence` (never claim 95%+ certainty if data is >12h stale; explain the uncertainty transparently).
-6. **Physiological & Activity Telemetry (`healthSignals.realtime`)**: When available, use real-time physiology as high-weight evidence—e.g. `stepsLast1h === 0` + `latestHeartRate` dropping near `latestRestingHr` + elevated `latestHrv` strongly confirms sleep; active steps (`stepsLast1h > 20`) or elevated heart rate / recent workout strongly confirms awake.
+4. **Session Continuation & Morning Sync Lag**: Check `latestSession` end time AND `hoursSinceLastSleepDataAt`. **Critical**: If local clock is morning (`05:30–10:30` or near `weeklyAvgWake`), and `hoursSinceLastSessionEnd` is `14–22h` even though `hoursSinceLastSync` is tiny (heart rate synced before Apple Watch finalized overnight sleep stages), do NOT mistake Watch finalization lag for "awake 18h so sleeping now"—note the possible morning sync lag, lower confidence (`<= 0.65`), and use a shorter `validMinutes: 45`.
+5. **Data Freshness Calibration**: Weigh `hoursSinceLastSync` and `hoursSinceLastSleepDataAt` into `confidence` (never claim 95%+ certainty if sleep data is stale; explain uncertainty transparently).
+6. **Physiological & Activity Telemetry (`healthSignals.realtime`)**: When available, use real-time physiology as high-weight evidence—e.g. `stepsLast1h === 0` + `latestHeartRate` dropping near `latestRestingHr` + elevated `latestHrv` supports sleep; active steps (`stepsLast1h > 20`) or elevated heart rate / recent workout strongly confirms awake.
 
 Output:
 - `state`: `"asleep"` | `"likely_asleep"` | `"awake"` | `"just_woke"`
 - `label`: natural Chinese status (e.g. `"正在熟睡"`, `"可能正在睡"`, `"清醒活动"`, `"刚醒不久"`)
 - `sleepProbability`: integer `0`–`100`
 - `confidence`: `0.05`–`0.99`
-- `validMinutes`: `180` (automatically expires or yields earlier if new sleep data/events arrive)
+- `validMinutes`: `90` (use `45` if morning sleep stages may still be finalizing; server auto-invalidates immediately if a new sleep session, event, or 30+ new steps arrive)
 - `reasons`: 3–5 concise, specific Chinese reasons citing the exact signals & freshness.
 
 ---
@@ -77,7 +78,7 @@ Recommended `##` sections:
 
 ## Step 4: Publish Back to the Website & Reply
 
-`POST https://sleep.jiachz.com/api/ingest/muse/publish`:
+Always include `"contextWatermark"` copied directly from Step 1's response in `POST https://sleep.jiachz.com/api/ingest/muse/publish`:
 
 ```bash
 curl -sS -X POST "https://sleep.jiachz.com/api/ingest/muse/publish" \
@@ -85,12 +86,13 @@ curl -sS -X POST "https://sleep.jiachz.com/api/ingest/muse/publish" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "muse",
+    "contextWatermark": <PASTE_CONTEXT_WATERMARK_JSON_HERE>,
     "statusAssessment": {
       "state": "awake",
       "label": "清醒",
       "sleepProbability": 10,
       "confidence": 0.9,
-      "validMinutes": 180,
+      "validMinutes": 90,
       "reasons": [
         "当前当地时间 19:45，距习惯入睡窗口（约 00:00）尚有 4 小时以上",
         "最近一次主睡眠已于 07:40 结束，日间清醒约 12 小时",
