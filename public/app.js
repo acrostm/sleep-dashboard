@@ -11,28 +11,7 @@ let currentView = location.hash === "#details" ? "details" : "status";
 let timelineDayMap = new Map();
 
 const $ = (selector) => document.querySelector(selector);
-
-const pinBedEl = $("#hud-pin-bed");
-const pinWindowEl = $("#hud-pin-window");
-const pinStandEl = $("#hud-pin-stand");
-
-const bedroom = initBedroomDiorama($("#bedroom-canvas"), {
-  onAnchorsUpdate(anchors) {
-    if (currentView !== "status") return;
-    if (pinBedEl && anchors.bed) {
-      pinBedEl.style.left = `${clamp(14, 86, anchors.bed.xPct).toFixed(1)}%`;
-      pinBedEl.style.top = `${clamp(14, 82, anchors.bed.yPct).toFixed(1)}%`;
-    }
-    if (pinWindowEl && anchors.window) {
-      pinWindowEl.style.left = `${clamp(12, 85, anchors.window.xPct).toFixed(1)}%`;
-      pinWindowEl.style.top = `${clamp(12, 78, anchors.window.yPct).toFixed(1)}%`;
-    }
-    if (pinStandEl && anchors.stand) {
-      pinStandEl.style.left = `${clamp(15, 88, anchors.stand.xPct).toFixed(1)}%`;
-      pinStandEl.style.top = `${clamp(14, 78, anchors.stand.yPct).toFixed(1)}%`;
-    }
-  },
-});
+const bedroom = initBedroomDiorama($("#bedroom-canvas"));
 
 const STAGE_META = {
   awake: { label: "清醒", color: "var(--stage-awake)", lane: 0 },
@@ -547,15 +526,21 @@ function syncSummaryText(sync) {
    ========================================================================== */
 function updateLiveClock() {
   const now = new Date();
+  const ownerZone = dashboard?.settings?.ownerTimeZone || visitorTimeZone;
   const clockEl = $("#stage-clock");
   if (clockEl) {
     clockEl.textContent = new Intl.DateTimeFormat("zh-CN", {
-      timeZone: visitorTimeZone,
+      timeZone: ownerZone,
       hour: "2-digit",
       minute: "2-digit",
       hourCycle: "h23",
     }).format(now);
   }
+
+  // Sync 3D bedroom window exterior sky (day/sunset/night) to owner's real local timezone!
+  const ownerHourFloat = minutesOfDay(now, ownerZone) / 60;
+  bedroom.setLocalHour(ownerHourFloat);
+
   if (!dashboard) return;
 
   // Update Sleep Circle perimeter now-dot in visitor timezone
@@ -577,7 +562,7 @@ function updateStatusSubline(now = new Date()) {
 
   if (status.state === "asleep" && status.latestSession) {
     const mins = Math.max(1, (now.getTime() - Date.parse(status.latestSession.startUtc)) / 60000);
-    subline.textContent = `正在睡眠中 · 当前片段已持续 ${formatDurationChinese(mins)}`;
+    subline.textContent = `当前片段已持续 ${formatDurationChinese(mins)}`;
     return;
   }
   if (status.state === "likely_asleep") {
@@ -586,12 +571,12 @@ function updateStatusSubline(now = new Date()) {
       ["bedtime_start", "sleep_focus_on", "winding_down"].includes(status.latestEvent.eventType)
     ) {
       const mins = Math.max(1, (now.getTime() / 1000 - status.latestEvent.occurredAt) / 60);
-      subline.textContent = `约 ${formatDurationChinese(mins)}前收到入睡信号 · 阶段明细待同步补齐`;
+      subline.textContent = `约 ${formatDurationChinese(mins)}前收到入睡信号`;
       return;
     }
     if (status.latestSession) {
       const mins = Math.max(1, (now.getTime() - Date.parse(status.latestSession.endUtc)) / 60000);
-      subline.textContent = `处于习惯睡眠窗口内 · 距上次醒来 ${formatDurationChinese(mins)}`;
+      subline.textContent = `距上次醒来 ${formatDurationChinese(mins)}`;
       return;
     }
   }
@@ -599,11 +584,11 @@ function updateStatusSubline(now = new Date()) {
     const mins = Math.max(1, (now.getTime() - Date.parse(status.latestSession.endUtc)) / 60000);
     subline.textContent =
       status.state === "just_woke"
-        ? `刚刚醒来 · 唤醒后约 ${formatDurationChinese(mins)}`
-        : `日间清醒状态 · 已持续活动约 ${formatDurationChinese(mins)}`;
+        ? `唤醒后约 ${formatDurationChinese(mins)}`
+        : `已清醒约 ${formatDurationChinese(mins)}`;
     return;
   }
-  subline.textContent = "等待 Apple Health 或快捷指令同步更多记录";
+  subline.textContent = "等待睡眠数据同步";
 }
 
 function initDialTicks() {
@@ -622,67 +607,63 @@ function initDialTicks() {
   g.innerHTML = lines.join("");
 }
 
-const POSTURE_DISPLAY = {
-  asleep: ["Flat 180°", "—"],
-  likely_asleep: ["Flat 180°", "—"],
-  just_woke: ["Lounge 135°", "‿"],
-  awake: ["Upright 95°", "∟"],
-  unknown: ["Standby", "·"],
-};
-
-function updatePostureHeader(modeKey) {
-  const [title, glyph] = POSTURE_DISPLAY[modeKey] || POSTURE_DISPLAY.unknown;
-  const titleEl = $("#suite-posture-label");
-  const glyphEl = $("#suite-posture-glyph");
-  if (titleEl) titleEl.textContent = title;
-  if (glyphEl) glyphEl.textContent = glyph;
-}
-
 function renderHomeStage(rangeData) {
   const status = dashboard.status;
   const stateKey = status.state || "unknown";
   document.body.dataset.state = stateKey;
+
+  const ownerZone = dashboard.settings?.ownerTimeZone || visitorTimeZone;
+  bedroom.setLocalHour(minutesOfDay(new Date(), ownerZone) / 60);
   bedroom.setState(stateKey);
 
   const confPct = Math.round((status.confidence || 0) * 100);
-  $("#owner-tz-badge").textContent = dashboard.settings?.ownerTimeZone || visitorTimeZone;
+  $("#owner-tz-badge").textContent = ownerZone;
   $("#status-label").textContent = status.label;
   $("#mini-status-text").textContent = `${status.label} · ${confPct}%`;
   $("#status-confidence").textContent = `置信度 ${confPct}%`;
   $("#sync-freshness").textContent = status.freshness;
+  if ($("#sync-freshness-pop")) $("#sync-freshness-pop").textContent = status.freshness;
   $("#sync-detail-mini").textContent = syncSummaryText(dashboard.sync);
-  updatePostureHeader(stateKey);
 
-  // Update 3D-anchored floating HUD pins
+  const reasons = status.reasons || [];
+  if ($("#status-reason-short")) {
+    $("#status-reason-short").textContent = reasons[0] ? `依据：${reasons[0]}` : "查看推断依据";
+  }
+  $("#status-reasons").innerHTML = reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("");
+
+  // Floating Apple Sleep Score Circle on Homepage
+  const latestDay = rangeData.allDays.at(-1) || null;
+  if (latestDay && latestDay.score) {
+    $("#home-score-val").textContent = `${latestDay.score.total}`;
+    $("#home-score-duration").textContent = formatDurationHM(latestDay.asleepSec);
+    setRingProgress($("#home-score-arc"), 51, latestDay.score.total / 100);
+    setRingProgress($("#home-efficiency-arc"), 42, (latestDay.efficiency || 88) / 100);
+  } else {
+    $("#home-score-val").textContent = "--";
+    $("#home-score-duration").textContent = "待同步";
+    setRingProgress($("#home-score-arc"), 51, 0.05);
+    setRingProgress($("#home-efficiency-arc"), 42, 0.05);
+  }
+
+  renderRecentScrubber(rangeData);
+  updateLiveClock();
+}
+
+function renderDetailSummaryCards(rangeData) {
+  const latestDay = rangeData.allDays.at(-1) || null;
+  const currentSleepKey = sleepDateKey(new Date());
   const s30 = rangeData.summary;
   const habStart = Number.isFinite(s30.onsetMean) ? s30.onsetMean : 0;
   const habEnd = Number.isFinite(s30.wakeMean) ? s30.wakeMean : 480;
-  if ($("#pin-bed-text")) $("#pin-bed-text").textContent = `${status.label} · ${confPct}%`;
-  if ($("#pin-window-text")) $("#pin-window-text").textContent = `☾ 窗口 ${clock(habStart)}–${clock(habEnd)}`;
-  if ($("#pin-stand-text")) $("#pin-stand-text").textContent = `⌚ ${status.freshness}`;
 
-  const reasons = status.reasons || [];
-  $("#status-reason-inline").textContent = reasons.slice(0, 2).join(" · ");
-  $("#status-reasons").innerHTML = reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("");
-
-  // Pick today's sleep day or most recent recorded sleep day
-  const latestDay = rangeData.allDays.at(-1) || null;
-  const currentSleepKey = sleepDateKey(new Date());
-
-  if ($("#suite-right-sub")) {
-    $("#suite-right-sub").textContent = latestDay
-      ? `最近实睡 ${formatDurationHM(latestDay.asleepSec)} · 评分 ${latestDay.score?.total ?? "--"}`
-      : "等待睡眠数据同步";
-  }
-
-  // 1. Sleep Score Card
+  // 1. Sleep Score Breakdown Card in Details View
   if (latestDay && latestDay.score) {
     const isToday = latestDay.date === currentSleepKey || latestDay.date === addDays(currentSleepKey, -1);
-    $("#home-score-date").textContent = `${isToday ? "最新" : ""} ${latestDay.date.slice(5)}`;
-    $("#home-score-val").textContent = `${latestDay.score.total}`;
-    $("#home-score-grade").textContent = latestDay.score.grade;
-    setRingProgress($("#home-score-arc"), 54, latestDay.score.total / 100);
-    setRingProgress($("#home-efficiency-arc"), 42, (latestDay.efficiency || 88) / 100);
+    $("#detail-score-date").textContent = `${isToday ? "最新" : ""} ${latestDay.date.slice(5)}`;
+    $("#detail-score-val").textContent = `${latestDay.score.total}`;
+    $("#detail-score-grade").textContent = latestDay.score.grade;
+    setRingProgress($("#detail-score-arc"), 54, latestDay.score.total / 100);
+    setRingProgress($("#detail-efficiency-arc"), 42, (latestDay.efficiency || 88) / 100);
 
     const factors = [
       ["时长充足", latestDay.score.durationPct],
@@ -690,7 +671,7 @@ function renderHomeStage(rangeData) {
       ["连续效率", latestDay.score.continuityPct],
       ["节律规律", latestDay.score.regularityPct],
     ];
-    $("#home-score-factors").innerHTML = factors
+    $("#detail-score-factors").innerHTML = factors
       .map(
         ([lbl, pct]) => `
         <div class="factor-row">
@@ -700,23 +681,23 @@ function renderHomeStage(rangeData) {
       )
       .join("");
   } else {
-    $("#home-score-date").textContent = "暂无记录";
-    $("#home-score-val").textContent = "--";
-    $("#home-score-grade").textContent = "待同步";
-    $("#home-score-factors").innerHTML = '<p class="widget-subnote">同步睡眠记录后自动计算多维评分</p>';
+    $("#detail-score-date").textContent = "暂无记录";
+    $("#detail-score-val").textContent = "--";
+    $("#detail-score-grade").textContent = "待同步";
+    $("#detail-score-factors").innerHTML = '<p class="widget-subnote">同步睡眠记录后自动计算多维评分</p>';
   }
 
-  // 2. Today's Sleep & Stage Architecture Card
+  // 2. Today's Sleep & Stage Architecture Card in Details View
   if (latestDay) {
-    $("#home-sleep-window").textContent = `${clock(latestDay.onsetMin)} → ${clock(latestDay.wakeMin)}`;
-    $("#home-today-duration").textContent = formatDurationHM(latestDay.asleepSec);
+    $("#detail-sleep-window").textContent = `${clock(latestDay.onsetMin)} → ${clock(latestDay.wakeMin)}`;
+    $("#detail-today-duration").textContent = formatDurationHM(latestDay.asleepSec);
     const diffMin = Math.round(latestDay.asleepSec / 60 - rangeData.targetMinutes);
-    const badge = $("#home-goal-badge");
+    const badge = $("#detail-goal-badge");
     badge.textContent = diffMin >= 0 ? `达标 +${diffMin}m` : `距目标 ${diffMin}m`;
     badge.className = `delta-pill tabular${diffMin < -30 ? " warn" : ""}`;
 
     const effText = Number.isFinite(latestDay.efficiency) ? `效率 ${latestDay.efficiency.toFixed(1)}%` : "效率 --";
-    $("#home-today-sub").textContent = `${latestDay.date} · ${effText} · 醒来 ${latestDay.awakenings || 0} 次`;
+    $("#detail-today-sub").textContent = `${latestDay.date} · ${effText} · 醒来 ${latestDay.awakenings || 0} 次`;
 
     const totalStage =
       latestDay.deepSec +
@@ -730,32 +711,31 @@ function renderHomeStage(rangeData) {
       ["core", "核心", latestDay.coreSec + latestDay.unspecifiedSec, "var(--stage-core)"],
       ["awake", "清醒", latestDay.awakeSec, "var(--stage-awake)"],
     ];
-    $("#home-stage-bar").innerHTML = parts
+    $("#detail-stage-bar").innerHTML = parts
       .filter(([, , sec]) => sec > 0)
       .map(
         ([cls, , sec]) =>
           `<span class="stage-seg-${cls}" style="width:${Math.max(4, (sec / Math.max(1, totalStage)) * 100).toFixed(1)}%"></span>`,
       )
       .join("");
-    $("#home-stage-legend").innerHTML = parts
+    $("#detail-stage-legend").innerHTML = parts
       .map(
         ([, lbl, sec, col]) =>
           `<span><i class="legend-dot" style="background:${col}"></i>${lbl} ${formatDurationHM(sec)}</span>`,
       )
       .join("");
   } else {
-    $("#home-today-duration").textContent = "--";
-    $("#home-goal-badge").textContent = "--";
-    $("#home-today-sub").textContent = "尚无睡眠片段";
-    $("#home-stage-bar").innerHTML = "";
-    $("#home-stage-legend").innerHTML = "";
+    $("#detail-today-duration").textContent = "--";
+    $("#detail-goal-badge").textContent = "--";
+    $("#detail-today-sub").textContent = "尚无睡眠片段";
+    $("#detail-stage-bar").innerHTML = "";
+    $("#detail-stage-legend").innerHTML = "";
   }
 
-  // 3. Sleep Circle 24h Dial
+  // 3. Sleep Circle 24h Dial in Details View
   initDialTicks();
   $("#dial-habitual-arc").setAttribute("d", describeArc(80, 80, 64, habStart, habEnd));
 
-  // Recent 24h sessions (fallback to latestDay sessions if none in past 24h)
   const nowSec = Math.floor(Date.now() / 1000);
   let dialSessions = dashboard.sessions.filter((s) => s.endUtc >= nowSec - 86400);
   if (!dialSessions.length && latestDay) dialSessions = latestDay.sessions;
@@ -770,11 +750,11 @@ function renderHomeStage(rangeData) {
     .join("");
 
   const midVal = latestDay?.midpointMin ?? s30.midpointMean;
-  $("#home-midpoint-val").textContent = clock(midVal);
+  $("#detail-midpoint-val").textContent = clock(midVal);
   const alignScore = latestDay?.score?.regularityPct ?? s30.regularityIndex;
-  $("#home-alignment-meta").textContent = Number.isFinite(alignScore) ? `吻合度 ${alignScore}%` : "节律 --";
+  $("#detail-alignment-meta").textContent = Number.isFinite(alignScore) ? `吻合度 ${alignScore}%` : "节律 --";
 
-  $("#home-circle-stats").innerHTML = `
+  $("#detail-circle-stats").innerHTML = `
     <div class="circle-stat-item">
       <span>习惯窗口</span>
       <strong>${clock(habStart)}–${clock(habEnd)}</strong>
@@ -784,12 +764,9 @@ function renderHomeStage(rangeData) {
       <strong>±${s30.onsetStd !== null ? Math.round(s30.onsetStd) : "--"}m</strong>
     </div>
     <div class="circle-stat-item">
-      <span>近30日均睡</span>
+      <span>区间均睡</span>
       <strong>${Number.isFinite(s30.avgAsleepHours) ? `${s30.avgAsleepHours.toFixed(1)}h` : "--"}</strong>
     </div>`;
-
-  renderRecentScrubber(rangeData);
-  updateLiveClock();
 }
 
 /* ==========================================================================
@@ -810,9 +787,9 @@ function renderRecentScrubber(rangeData, { preserveScroll = false } = {}) {
 
   const vw = Math.max(320, viewport.clientWidth || 960);
   const totalWidth = Math.round(vw * (totalSpanHours / scrubWindowHours));
-  const height = 128;
-  const laneY = [18, 42, 66, 90]; // Awake, REM, Core, Deep
-  const axisY = 114;
+  const height = 102;
+  const laneY = [14, 34, 54, 74]; // Awake, REM, Core, Deep
+  const axisY = 92;
 
   const xOf = (sec) => ((sec - startSec) / spanSec) * totalWidth;
 
@@ -1024,9 +1001,10 @@ function initScrubberInteractions() {
       cursor.setAttribute("visibility", "visible");
     }
     if (isDown) {
-      const hourFloat = minutesOfDay(new Date(sec * 1000)) / 60;
+      const ownerZone = dashboard.settings?.ownerTimeZone || visitorTimeZone;
+      const hourFloat = minutesOfDay(new Date(sec * 1000), ownerZone) / 60;
       const inSleep = dashboard.sessions.some((s) => sec >= s.startUtc && sec <= s.endUtc);
-      bedroom.previewScrubHour(hourFloat, inSleep);
+      bedroom.previewScrubInstant(hourFloat, inSleep);
     }
   };
 
@@ -1061,9 +1039,7 @@ function initScrubberInteractions() {
     if (!isDown) return;
     isDown = false;
     viewport.classList.remove("is-dragging");
-    const activeModeBtn = document.querySelector("[data-bed-mode].active");
-    const mode = activeModeBtn?.dataset.bedMode || "auto";
-    bedroom.setPostureOverride(mode);
+    bedroom.clearPreview();
 
     // Clean click without drag on a sleep block -> open detailed timeline view!
     if (movedPx < 6 && e.type === "pointerup") {
@@ -1885,6 +1861,7 @@ function renderScatterAndEvents(rangeData) {
 
 function renderDetailsView(rangeData) {
   $("#timezone-line").textContent = `访问者时区：${visitorTimeZone} · 所有者时区：${dashboard.settings.ownerTimeZone}`;
+  renderDetailSummaryCards(rangeData);
   renderKpiGrid(rangeData);
   renderAnalysisStudio();
   renderArchitectureChart(rangeData);
@@ -2007,7 +1984,7 @@ function bindGlassAndTooltips() {
   });
 }
 
-/* 隐藏式自然导航：点击主页卡片 / 状态标题 / 时间轴标题直达对应看板模块 */
+/* 隐藏式自然导航：点击主页评分圆环 / 状态标题 / 时间轴直达对应看板模块 */
 const SECTION_MAP = {
   overview: "overview",
   score: "section-score",
@@ -2031,39 +2008,34 @@ document.querySelectorAll("[data-open-details]").forEach((el) => {
   });
 });
 
-function toggleReasonsDrawer() {
-  const drawer = $("#status-reasons");
+function toggleReasonsPopover(forceState = null) {
+  const popover = $("#reasons-popover");
   const btn = $("#reasons-toggle");
-  if (!drawer || !btn) return;
-  const nextOpen = drawer.hidden;
-  drawer.hidden = !nextOpen;
+  if (!popover || !btn) return;
+  const nextOpen = forceState !== null ? forceState : popover.hidden;
+  popover.hidden = !nextOpen;
   btn.setAttribute("aria-expanded", String(nextOpen));
 }
 
 $("#reasons-toggle")?.addEventListener("click", (e) => {
   e.stopPropagation();
-  toggleReasonsDrawer();
+  toggleReasonsPopover();
 });
 
-$("#hud-pin-bed")?.addEventListener("click", () => {
-  toggleReasonsDrawer();
+document.addEventListener("click", (e) => {
+  const popover = $("#reasons-popover");
+  if (popover && !popover.hidden && !e.target.closest(".room-overlay-tl")) {
+    toggleReasonsPopover(false);
+  }
+});
+
+$("#bedroom-canvas")?.addEventListener("click", () => {
+  bedroom.cycleAction();
 });
 
 $("#lamp-toggle-button")?.addEventListener("click", () => {
   const isOn = bedroom.toggleNightLamp();
   $("#lamp-toggle-button")?.setAttribute("aria-pressed", String(isOn));
-});
-
-document.querySelectorAll("[data-bed-mode]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const mode = btn.dataset.bedMode;
-    document
-      .querySelectorAll("[data-bed-mode]")
-      .forEach((b) => b.classList.toggle("active", b === btn));
-    bedroom.setPostureOverride(mode);
-    const displayState = mode === "auto" ? dashboard?.status?.state || "unknown" : mode;
-    updatePostureHeader(displayState);
-  });
 });
 
 $("#back-to-stage-button")?.addEventListener("click", () => applyView("status"));
