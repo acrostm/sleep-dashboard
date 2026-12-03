@@ -164,6 +164,11 @@ export async function setSetting(env, key, value) {
     .run();
 }
 
+export async function getSettingValue(env, key) {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+  return row ? row.value : null;
+}
+
 export async function getLatestSleepEvent(env) {
   const row = await env.DB.prepare(
     `SELECT * FROM sleep_events
