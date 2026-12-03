@@ -329,6 +329,78 @@
               <div id="analysis-studio" class="analysis-studio"></div>
             </section>
 
+            <!-- 全量生理与活动遥测矩阵（心率 / 静息心率 / HRV / 步数 / 能量 / 呼吸血氧 / 相关性） -->
+            <section id="section-biometrics" class="biometrics-suite" aria-label="全量生理与活动遥测">
+              <div class="suite-section-head">
+                <div>
+                  <span class="panel-kicker">Apple Health · Full Biometric &amp; Activity Telemetry</span>
+                  <h3>生理体征、心血管恢复与活动联动分析</h3>
+                </div>
+                <span id="biometrics-coverage-badge" class="glass-pill tabular">等待健康数据同步</span>
+              </div>
+
+              <div id="biometrics-kpi-grid" class="kpi-grid"></div>
+
+              <div class="bento-two">
+                <section class="glass-panel liquid-glass">
+                  <div class="panel-header">
+                    <div>
+                      <span class="panel-kicker">48h Cardiovascular Trace</span>
+                      <h3>近 48 小时连续心率曲线与睡眠叠加带</h3>
+                      <p class="panel-sub">半透明蓝带标出真实睡眠窗口，虚线为静息心率参考基线，悬停查看精确时刻。</p>
+                    </div>
+                  </div>
+                  <div id="hr-curve-chart" class="chart-stage"></div>
+                </section>
+
+                <section class="glass-panel liquid-glass">
+                  <div class="panel-header">
+                    <div>
+                      <span class="panel-kicker">48h Activity Cadence</span>
+                      <h3>近 48 小时逐小时步数与活动能量节奏</h3>
+                      <p class="panel-sub">青绿柱代表每小时步数，橙金折线追踪同步活动能量消耗（kcal）。</p>
+                    </div>
+                  </div>
+                  <div id="activity-hourly-chart" class="chart-stage"></div>
+                </section>
+              </div>
+
+              <div class="bento-three">
+                <section class="glass-panel liquid-glass">
+                  <div class="panel-header">
+                    <div>
+                      <span class="panel-kicker">Heart Rate Envelope</span>
+                      <h3>每日心率波动区间与静息心率</h3>
+                      <p class="panel-sub">胶囊上下端为当日最低/最高心率，亮线追踪静息心率变化。</p>
+                    </div>
+                  </div>
+                  <div id="rhr-range-chart" class="chart-compact"></div>
+                </section>
+
+                <section class="glass-panel liquid-glass">
+                  <div class="panel-header">
+                    <div>
+                      <span class="panel-kicker">Activity × Sleep Coupling</span>
+                      <h3>日间步数 × 当晚实睡时长对照</h3>
+                      <p class="panel-sub">柱状为日间步数，青线叠加当晚实睡时长，自动计算相关系数。</p>
+                    </div>
+                  </div>
+                  <div id="steps-sleep-chart" class="chart-compact"></div>
+                </section>
+
+                <section class="glass-panel liquid-glass">
+                  <div class="panel-header">
+                    <div>
+                      <span class="panel-kicker">Autonomic &amp; Respiratory</span>
+                      <h3>HRV / 呼吸频率 / 血氧恢复趋势</h3>
+                      <p class="panel-sub">自动识别已同步的自主神经与呼吸血氧生命体征曲线。</p>
+                    </div>
+                  </div>
+                  <div id="vitals-trend-chart" class="chart-compact"></div>
+                </section>
+              </div>
+            </section>
+
             <!-- 双联深度结构图 -->
             <div id="section-stages" class="bento-two">
               <section class="glass-panel liquid-glass">

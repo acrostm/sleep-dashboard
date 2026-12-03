@@ -12,7 +12,7 @@ import {
   setSetting,
   upsertHealthSamples,
 } from "./db.js";
-import { parseHealthIngest } from "./health.js";
+import { parseHealthIngest, summarizeHealthSignals } from "./health.js";
 import {
   MUSE_STATUS_SETTING_KEY,
   buildMuseContext,
@@ -553,7 +553,8 @@ async function handleDashboard(request, env) {
   const sinceUtc = nowSec - days * 24 * 60 * 60;
   const statusSinceUtc = nowSec - 45 * 24 * 60 * 60;
   const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
-  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events, rawMuseStatus] =
+  const healthSinceUtc = nowSec - Math.min(days, 30) * 24 * 60 * 60;
+  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events, rawMuseStatus, healthSamples] =
     await Promise.all([
       getSessions(env, { sinceUtc, limit: 2000 }),
       getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
@@ -563,6 +564,7 @@ async function handleDashboard(request, env) {
       getLatestSleepEvent(env),
       getRecentSleepEvents(env, { sinceUtc: eventsSinceUtc, limit: 120 }),
       getSettingValue(env, MUSE_STATUS_SETTING_KEY),
+      getHealthSamples(env, { sinceUtc: healthSinceUtc, limit: 8000 }),
     ]);
 
   let museStatus = null;
@@ -587,6 +589,10 @@ async function handleDashboard(request, env) {
     latestSessionEndUtc,
     latestEventAt: latestEvent?.occurredAt || 0,
   });
+  const health = summarizeHealthSignals(healthSamples, {
+    now,
+    ownerTimeZone: settings.ownerTimeZone,
+  });
 
   return json({
     generatedAt: now.toISOString(),
@@ -601,6 +607,7 @@ async function handleDashboard(request, env) {
     analyses,
     settings,
     status,
+    health,
   });
 }
 
