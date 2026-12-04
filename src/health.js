@@ -112,8 +112,22 @@ const RESERVED_PAYLOAD_KEYS = new Set([
   "text",
 ]);
 
+const UNIT_NUMBER_RE =
+  /^\s*([+-]?\d+(?:\.\d+)?)\s*(?:%|bpm|ms|count|counts|steps|kcal|cal|kj|min|mins|minutes|sec|s|breaths?\/min|count\/min|次\/分|度|deg[cf]|°?[cf])?\s*$/i;
+
+function parseMetricNumber(rawValue) {
+  if (typeof rawValue === "number") return Number.isFinite(rawValue) ? rawValue : null;
+  if (rawValue === null || rawValue === undefined) return null;
+  const direct = Number(rawValue);
+  if (Number.isFinite(direct)) return direct;
+  const match = UNIT_NUMBER_RE.exec(String(rawValue));
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function sanitizeMetricValue(metricType, rawValue) {
-  let value = Number(rawValue);
+  let value = parseMetricNumber(rawValue);
   if (!Number.isFinite(value)) return null;
   if (metricType === "blood_oxygen" && value > 0 && value <= 1) {
     value *= 100;

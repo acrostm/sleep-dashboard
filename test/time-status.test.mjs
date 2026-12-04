@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rowToSession } from "../src/db.js";
+import { rowToSession, upsertHealthSamples } from "../src/db.js";
 import { parseHealthIngest, summarizeHealthSignals } from "../src/health.js";
 import { insertSessions } from "../src/index.js";
 import {
@@ -669,6 +669,258 @@ test("muse watermark and step guards prevent stale likely_asleep override across
   assert.equal(midRace.analyses.length, 1);
 });
 
+test("upsertHealthSamples checks existing rows to skip unchanged writes and clean up granularity switches", async () => {
+  const store = new Map();
+  let batchWriteCalls = 0;
 
+  const mockDb = {
+    prepare(sql) {
+      return {
+        sql,
+        args: [],
+        bind(...args) {
+          this.args = args;
+          return this;
+        },
+        runSync() {
+          if (this.sql.includes("SELECT id, value, unit, source, source_timezone")) {
+            const [metricType, minStart, maxEnd, overlapMaxEnd, overlapMinStart] = this.args;
+            const results = [];
+            for (const row of store.values()) {
+              if (row.metric_type !== metricType) continue;
+              const contained = row.start_utc >= minStart && row.end_utc <= maxEnd;
+              const overlaps = row.start_utc < overlapMaxEnd && row.end_utc > overlapMinStart;
+              if (contained || overlaps) results.push({ ...row });
+            }
+            return { results };
+          }
+          if (this.sql.startsWith("DELETE FROM health_samples WHERE id IN")) {
+            for (const id of this.args) store.delete(id);
+            return { success: true };
+          }
+          if (this.sql.startsWith("INSERT INTO health_samples")) {
+            const a = this.args;
+            const existing = store.get(a[0]);
+            store.set(a[0], {
+              id: a[0],
+              metric_type: a[1],
+              start_utc: a[2],
+              end_utc: a[3],
+              value: a[4],
+              unit: a[5] ?? existing?.unit ?? null,
+              source: a[6] ?? existing?.source ?? "shortcuts",
+              source_timezone: a[7] ?? existing?.source_timezone ?? null,
+              raw_json: a[8],
+              updated_at: a[9],
+            });
+            return { success: true };
+          }
+          return { results: [] };
+        },
+      };
+    },
+    async batch(stmts) {
+      if (!stmts.length) return [];
+      if (!stmts[0].sql.startsWith("SELECT ")) {
+        batchWriteCalls += 1;
+      }
+      return stmts.map((s) => s.runSync());
+    },
+  };
 
+  const baseSamples = [
+    {
+      id: "steps:3600:7200",
+      metricType: "steps",
+      startUtc: 3600, // 01:00-02:00 (adjacent window, should stay untouched later)
+      endUtc: 7200,
+      value: 120,
+      unit: "count",
+      source: "shortcuts",
+      sourceTimezone: "America/Vancouver",
+      rawJson: "{}",
+    },
+    {
+      id: "steps:7200:10800",
+      metricType: "steps",
+      startUtc: 7200, // 02:00-03:00
+      endUtc: 10800,
+      value: 300,
+      unit: "count",
+      source: "shortcuts",
+      sourceTimezone: "America/Vancouver",
+      rawJson: "{}",
+    },
+    {
+      id: "hrv:7500:7500",
+      metricType: "hrv",
+      startUtc: 7500,
+      endUtc: 7500,
+      value: 52,
+      unit: "ms",
+      source: "shortcuts",
+      sourceTimezone: "America/Vancouver",
+      rawJson: "{}",
+    },
+  ];
 
+  // 1. Initial sync writes all 3 rows
+  const first = await upsertHealthSamples({ DB: mockDb }, baseSamples, 11000);
+  assert.deepEqual(first, { upserted: 3, skipped: 0, deleted: 0 });
+  assert.equal(batchWriteCalls, 1);
+  assert.equal(store.size, 3);
+
+  // 2. Identical re-sync skips every sample with ZERO write batches
+  batchWriteCalls = 0;
+  const second = await upsertHealthSamples({ DB: mockDb }, baseSamples, 11600);
+  assert.deepEqual(second, { upserted: 0, skipped: 3, deleted: 0 });
+  assert.equal(batchWriteCalls, 0);
+
+  // 3. Partial update: only changed steps value and 1 new HR point are written
+  batchWriteCalls = 0;
+  const third = await upsertHealthSamples(
+    { DB: mockDb },
+    [
+      ...baseSamples.slice(0, 1),
+      { ...baseSamples[1], value: 450 }, // updated steps
+      baseSamples[2],
+      {
+        id: "heart_rate:7800:7800",
+        metricType: "heart_rate",
+        startUtc: 7800,
+        endUtc: 7800,
+        value: 66,
+        unit: "bpm",
+        source: "shortcuts",
+        sourceTimezone: "America/Vancouver",
+        rawJson: "{}",
+      },
+    ],
+    12000,
+  );
+  assert.deepEqual(third, { upserted: 2, skipped: 2, deleted: 0 });
+  assert.equal(batchWriteCalls, 1);
+  assert.equal(store.get("steps:7200:10800").value, 450);
+
+  // 4. Granularity switch (`Hour` [7200,10800] -> `None` [7500,10500]):
+  // deletes old [7200,10800] bucket while keeping adjacent [3600,7200] intact
+  const switchedToRaw = await upsertHealthSamples(
+    { DB: mockDb },
+    [
+      {
+        id: "steps:7500:7800",
+        metricType: "steps",
+        startUtc: 7500,
+        endUtc: 7800,
+        value: 200,
+        unit: "count",
+        source: "shortcuts",
+        sourceTimezone: "America/Vancouver",
+        rawJson: "{}",
+      },
+      {
+        id: "steps:10200:10500",
+        metricType: "steps",
+        startUtc: 10200,
+        endUtc: 10500,
+        value: 250,
+        unit: "count",
+        source: "shortcuts",
+        sourceTimezone: "America/Vancouver",
+        rawJson: "{}",
+      },
+    ],
+    12600,
+  );
+  assert.deepEqual(switchedToRaw, { upserted: 2, skipped: 0, deleted: 1 });
+  assert.equal(store.has("steps:7200:10800"), false);
+  assert.equal(store.has("steps:3600:7200"), true);
+});
+
+test("insertSessions skips identical re-uploads under preserveWider and parseHealthIngest accepts unit suffixes", async () => {
+  const sessionRow = {
+    id: "shortcut-10000-38800",
+    start_utc: 10000,
+    end_utc: 38800,
+    source_timezone: "America/Vancouver",
+    asleep_sec: 27000,
+    in_bed_sec: 28800,
+    core_sec: 15000,
+    deep_sec: 6000,
+    rem_sec: 6000,
+    awake_sec: 1800,
+    unspecified_sec: 0,
+    efficiency: 93.8,
+    quality_score: 86,
+    awakenings: 2,
+    raw_json: "{}",
+    updated_at: 39000,
+  };
+  let writeBatches = 0;
+  const mockDb = {
+    prepare(sql) {
+      return {
+        sql,
+        args: [],
+        bind(...args) {
+          this.args = args;
+          return this;
+        },
+        async all() {
+          if (this.sql.includes("SELECT id, start_utc")) {
+            return { results: [{ ...sessionRow }] };
+          }
+          return { results: [] };
+        },
+      };
+    },
+    async batch(stmts) {
+      if (stmts.length) writeBatches += 1;
+      return [];
+    },
+  };
+
+  const res = await insertSessions(
+    { DB: mockDb },
+    [
+      {
+        id: "shortcut-10000-38800",
+        startUtc: 10000,
+        endUtc: 38800,
+        sourceTimezone: "America/Vancouver",
+        asleepSec: 27000,
+        inBedSec: 28800,
+        coreSec: 15000,
+        deepSec: 6000,
+        remSec: 6000,
+        awakeSec: 1800,
+        unspecifiedSec: 0,
+        efficiency: 93.8,
+        qualityScore: 86,
+        awakenings: 2,
+        rawJson: "{}",
+      },
+    ],
+    42000,
+    { preserveWider: true },
+  );
+  assert.equal(res.inserted, 0);
+  assert.equal(res.skipped, 1);
+  assert.equal(writeBatches, 0);
+
+  const unitSamples = parseHealthIngest(
+    {
+      hrv: [
+        "2026-12-03T06:10:00-08:00|2026-12-03T06:10:00-08:00|48.5 ms|ms",
+        "2026-12-03T06:20:00-08:00|2026-12-03T06:20:00-08:00|Heart Rate Variability 48.5 ms|ms",
+      ].join("\n"),
+      blood_oxygen: "2026-12-03T06:15:00-08:00|2026-12-03T06:15:00-08:00|98%|%",
+      wrist_temperature: "2026-12-03T06:15:00-08:00|2026-12-03T06:15:00-08:00|36.4 °C|°C",
+    },
+    { fallbackTimeZone: "America/Vancouver" },
+  );
+  assert.equal(unitSamples.length, 3);
+  assert.equal(unitSamples[0].value, 48.5);
+  assert.equal(unitSamples[1].value, 98);
+  assert.equal(unitSamples[2].value, 36.4);
+});

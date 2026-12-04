@@ -260,58 +260,132 @@ export async function getLatestAnalyses(env) {
   }));
 }
 
-export async function upsertHealthSamples(env, samples, now = Math.floor(Date.now() / 1000)) {
-  if (!samples || !samples.length) return 0;
+function sameMetricValue(a, b) {
+  if (a === b) return true;
+  const na = Number(a);
+  const nb = Number(b);
+  return Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) <= 1e-6;
+}
 
-  // Group span [minStart, maxEnd] per metricType so changing Shortcut `Group by` (e.g. Minute/Hour/None)
-  // cleanly replaces that window instead of leaving duplicate overlapping rows in D1.
-  const spans = new Map();
+function isSameHealthSample(existing, incoming) {
+  if (!existing) return false;
+  if (!sameMetricValue(existing.value, incoming.value)) return false;
+  const nextUnit = incoming.unit || null;
+  if (nextUnit && existing.unit !== nextUnit) return false;
+  const nextSource = incoming.source || "shortcuts";
+  if (nextSource !== "shortcuts" && existing.source !== nextSource) return false;
+  const nextTz = incoming.sourceTimezone || null;
+  if (nextTz && existing.source_timezone !== nextTz) return false;
+  return true;
+}
+
+export async function upsertHealthSamples(env, samples, now = Math.floor(Date.now() / 1000)) {
+  if (!samples || !samples.length) return { upserted: 0, skipped: 0, deleted: 0 };
+
+  const byMetric = new Map();
   for (const s of samples) {
-    const cur = spans.get(s.metricType);
-    if (!cur) spans.set(s.metricType, { minStart: s.startUtc, maxEnd: s.endUtc });
-    else {
-      if (s.startUtc < cur.minStart) cur.minStart = s.startUtc;
-      if (s.endUtc > cur.maxEnd) cur.maxEnd = s.endUtc;
+    let bucket = byMetric.get(s.metricType);
+    if (!bucket) {
+      bucket = { minStart: s.startUtc, maxEnd: s.endUtc, incoming: new Map() };
+      byMetric.set(s.metricType, bucket);
+    } else {
+      if (s.startUtc < bucket.minStart) bucket.minStart = s.startUtc;
+      if (s.endUtc > bucket.maxEnd) bucket.maxEnd = s.endUtc;
+    }
+    bucket.incoming.set(s.id, s);
+  }
+
+  // Read existing samples in each metric's span first so unchanged rows consume zero D1 row writes,
+  // while still deleting stale overlapping rows if Shortcut `Group by` granularity changes.
+  const metricEntries = [...byMetric.entries()];
+  const selectStatements = metricEntries.map(([metricType, bucket]) =>
+    env.DB.prepare(
+      `SELECT id, value, unit, source, source_timezone
+       FROM health_samples
+       WHERE metric_type = ?
+         AND ((start_utc >= ? AND end_utc <= ?) OR (start_utc < ? AND end_utc > ?))`,
+    ).bind(metricType, bucket.minStart, bucket.maxEnd, bucket.maxEnd, bucket.minStart),
+  );
+
+  const selectResults = [];
+  for (let i = 0; i < selectStatements.length; i += 50) {
+    const batchRes = await env.DB.batch(selectStatements.slice(i, i + 50));
+    selectResults.push(...batchRes);
+  }
+
+  const toDeleteIds = [];
+  const toUpsert = [];
+  let skipped = 0;
+
+  for (let i = 0; i < metricEntries.length; i += 1) {
+    const [, bucket] = metricEntries[i];
+    const existingRows = selectResults[i]?.results || [];
+    const existingById = new Map();
+
+    for (const row of existingRows) {
+      if (!bucket.incoming.has(row.id)) {
+        toDeleteIds.push(row.id);
+      } else {
+        existingById.set(row.id, row);
+      }
+    }
+
+    for (const sample of bucket.incoming.values()) {
+      const existing = existingById.get(sample.id);
+      if (isSameHealthSample(existing, sample)) {
+        skipped += 1;
+      } else {
+        toUpsert.push(sample);
+      }
     }
   }
 
-  const deleteStatements = [...spans.entries()].map(([metricType, span]) =>
-    env.DB.prepare(
-      "DELETE FROM health_samples WHERE metric_type = ? AND start_utc >= ? AND end_utc <= ?",
-    ).bind(metricType, span.minStart, span.maxEnd),
-  );
-
-  const insertStatements = samples.map((s) =>
-    env.DB.prepare(
-      `INSERT INTO health_samples(
-         id, metric_type, start_utc, end_utc, value, unit, source, source_timezone, raw_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         value = excluded.value,
-         unit = COALESCE(excluded.unit, health_samples.unit),
-         source = COALESCE(excluded.source, health_samples.source),
-         source_timezone = COALESCE(excluded.source_timezone, health_samples.source_timezone),
-         raw_json = excluded.raw_json,
-         updated_at = excluded.updated_at`,
-    ).bind(
-      s.id,
-      s.metricType,
-      s.startUtc,
-      s.endUtc,
-      s.value,
-      s.unit || null,
-      s.source || "shortcuts",
-      s.sourceTimezone || null,
-      s.rawJson || null,
-      now,
-    ),
-  );
-
-  const statements = [...deleteStatements, ...insertStatements];
-  for (let i = 0; i < statements.length; i += 50) {
-    await env.DB.batch(statements.slice(i, i + 50));
+  const writeStatements = [];
+  for (let i = 0; i < toDeleteIds.length; i += 50) {
+    const chunk = toDeleteIds.slice(i, i + 50);
+    const placeholders = chunk.map(() => "?").join(", ");
+    writeStatements.push(
+      env.DB.prepare(`DELETE FROM health_samples WHERE id IN (${placeholders})`).bind(...chunk),
+    );
   }
-  return samples.length;
+
+  for (const s of toUpsert) {
+    writeStatements.push(
+      env.DB.prepare(
+        `INSERT INTO health_samples(
+           id, metric_type, start_utc, end_utc, value, unit, source, source_timezone, raw_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           value = excluded.value,
+           unit = COALESCE(excluded.unit, health_samples.unit),
+           source = COALESCE(excluded.source, health_samples.source),
+           source_timezone = COALESCE(excluded.source_timezone, health_samples.source_timezone),
+           raw_json = excluded.raw_json,
+           updated_at = excluded.updated_at`,
+      ).bind(
+        s.id,
+        s.metricType,
+        s.startUtc,
+        s.endUtc,
+        s.value,
+        s.unit || null,
+        s.source || "shortcuts",
+        s.sourceTimezone || null,
+        s.rawJson || null,
+        now,
+      ),
+    );
+  }
+
+  for (let i = 0; i < writeStatements.length; i += 50) {
+    await env.DB.batch(writeStatements.slice(i, i + 50));
+  }
+
+  return {
+    upserted: toUpsert.length,
+    skipped,
+    deleted: toDeleteIds.length,
+  };
 }
 
 export async function getHealthSamples(env, { sinceUtc = 0, limit = 5000 } = {}) {

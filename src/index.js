@@ -249,7 +249,8 @@ export async function insertSessions(env, sessions, now, { preserveWider = false
   for (const session of cleanSessions) {
     if (preserveWider) {
       const existingResult = await env.DB.prepare(
-        `SELECT id, start_utc, end_utc, source_timezone, quality_score, asleep_sec
+        `SELECT id, start_utc, end_utc, source_timezone, quality_score, asleep_sec,
+                in_bed_sec, core_sec, deep_sec, rem_sec, awake_sec, unspecified_sec, raw_json
          FROM sleep_sessions
          WHERE start_utc < ? AND end_utc > ?`,
       )
@@ -264,6 +265,24 @@ export async function insertSessions(env, sessions, now, { preserveWider = false
           row.asleep_sec >= session.asleepSec,
       );
       if (widerExisting) {
+        skipped += 1;
+        continue;
+      }
+      const exactExisting =
+        existingRows.length === 1 &&
+        existingRows[0].id === session.id &&
+        existingRows[0].start_utc === session.startUtc &&
+        existingRows[0].end_utc === session.endUtc &&
+        existingRows[0].asleep_sec === session.asleepSec &&
+        Number.isFinite(existingRows[0].in_bed_sec) &&
+        existingRows[0].in_bed_sec === session.inBedSec &&
+        existingRows[0].core_sec === session.coreSec &&
+        existingRows[0].deep_sec === session.deepSec &&
+        existingRows[0].rem_sec === session.remSec &&
+        existingRows[0].awake_sec === session.awakeSec &&
+        existingRows[0].unspecified_sec === session.unspecifiedSec &&
+        existingRows[0].raw_json === session.rawJson;
+      if (exactExisting) {
         skipped += 1;
         continue;
       }
@@ -355,20 +374,32 @@ async function handleShortcutIngest(request, env, ctx) {
 
   const settings = await getSettings(env);
   const ownerTimeZone = bodyOwnerTimeZone || settings.ownerTimeZone;
-  if (bodyOwnerTimeZone) {
+  if (bodyOwnerTimeZone && bodyOwnerTimeZone !== settings.ownerTimeZone) {
     await setSetting(env, "owner_timezone", bodyOwnerTimeZone);
   }
 
   const now = Math.floor(Date.now() / 1000);
+  let healthAccepted = 0;
   let healthUpserted = 0;
+  let healthSkipped = 0;
+  let healthDeleted = 0;
   if (parsedBody) {
     const healthSamples = parseHealthIngest(parsedBody, { fallbackTimeZone: ownerTimeZone });
+    healthAccepted = healthSamples.length;
     if (healthSamples.length) {
-      healthUpserted = await upsertHealthSamples(env, healthSamples, now);
+      const stats = await upsertHealthSamples(env, healthSamples, now);
+      healthUpserted = stats.upserted;
+      healthSkipped = stats.skipped;
+      healthDeleted = stats.deleted;
     }
   }
 
   if (!String(sleepText || "").trim()) {
+    const msg = healthUpserted || healthDeleted
+      ? "shortcuts health sync (health only)"
+      : healthSkipped
+        ? "shortcuts health sync (health unchanged)"
+        : "shortcuts health sync (no samples)";
     await recordSyncRun(env, {
       startedAt: now,
       finishedAt: now,
@@ -376,9 +407,19 @@ async function handleShortcutIngest(request, env, ctx) {
       coverageComplete: null,
       dataLatestAt: null,
       sourceLatestAt: now,
-      message: healthUpserted ? "shortcuts health sync (health only)" : "shortcuts health sync (no samples)",
+      message: msg,
     });
-    return json({ ok: true, samples: 0, sessions: 0, inserted: 0, skipped: 0, healthUpserted });
+    return json({
+      ok: true,
+      samples: 0,
+      sessions: 0,
+      inserted: 0,
+      skipped: 0,
+      healthAccepted,
+      healthUpserted,
+      healthSkipped,
+      healthDeleted,
+    });
   }
 
   const samples = parseShortcutSleep(sleepText, { fallbackTimeZone: ownerTimeZone });
@@ -395,7 +436,17 @@ async function handleShortcutIngest(request, env, ctx) {
       sourceLatestAt: now,
       message: "shortcuts health sync (no asleep stages yet)",
     });
-    return json({ ok: true, samples: samples.length, sessions: 0, inserted: 0, skipped: 0, healthUpserted });
+    return json({
+      ok: true,
+      samples: samples.length,
+      sessions: 0,
+      inserted: 0,
+      skipped: 0,
+      healthAccepted,
+      healthUpserted,
+      healthSkipped,
+      healthDeleted,
+    });
   }
 
   const { inserted, skipped } = await insertSessions(env, sessions, now, { preserveWider: true });
@@ -406,16 +457,24 @@ async function handleShortcutIngest(request, env, ctx) {
     coverageComplete: null,
     dataLatestAt: Math.max(...sessions.map((session) => session.endUtc)),
     sourceLatestAt: now,
-    message: "shortcuts health sync",
+    message:
+      inserted || healthUpserted || healthDeleted
+        ? "shortcuts health sync"
+        : "shortcuts health sync (unchanged)",
   });
-  ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
+  if (inserted > 0) {
+    ctx.waitUntil(ensureAnalyses(env).catch(() => {}));
+  }
   return json({
     ok: true,
     samples: samples.length,
     sessions: sessions.length,
     inserted,
     skipped,
+    healthAccepted,
     healthUpserted,
+    healthSkipped,
+    healthDeleted,
   });
 }
 
@@ -434,21 +493,23 @@ async function handleHealthIngest(request, env) {
 
   const settings = await getSettings(env);
   const ownerTimeZone = bodyOwnerTimeZone || settings.ownerTimeZone;
-  if (bodyOwnerTimeZone) {
+  if (bodyOwnerTimeZone && bodyOwnerTimeZone !== settings.ownerTimeZone) {
     await setSetting(env, "owner_timezone", bodyOwnerTimeZone);
   }
 
   const now = Math.floor(Date.now() / 1000);
   const healthSamples = parseHealthIngest(parsed, { fallbackTimeZone: ownerTimeZone });
   if (!healthSamples.length) {
-    return json({ ok: true, accepted: 0, upserted: 0, types: [] });
+    return json({ ok: true, accepted: 0, upserted: 0, skipped: 0, deleted: 0, types: [] });
   }
-  const upserted = await upsertHealthSamples(env, healthSamples, now);
+  const { upserted, skipped, deleted } = await upsertHealthSamples(env, healthSamples, now);
   const types = [...new Set(healthSamples.map((s) => s.metricType))];
   return json({
     ok: true,
     accepted: healthSamples.length,
     upserted,
+    skipped,
+    deleted,
     types,
   });
 }
