@@ -633,12 +633,12 @@ async function handleDashboard(request, env) {
   const nowSec = Math.floor(now.getTime() / 1000);
   const sinceUtc = nowSec - days * 24 * 60 * 60;
   const statusSinceUtc = nowSec - 45 * 24 * 60 * 60;
+  const querySessionsSinceUtc = Math.min(sinceUtc, statusSinceUtc);
   const eventsSinceUtc = nowSec - 7 * 24 * 60 * 60;
   const healthSinceUtc = nowSec - Math.min(days, 30) * 24 * 60 * 60;
-  const [sessions, statusSessions, sync, analyses, settings, latestEvent, events, rawMuseStatus, healthSamples] =
+  const [allSessions, sync, analyses, settings, latestEvent, events, rawMuseStatus, healthSamples] =
     await Promise.all([
-      getSessions(env, { sinceUtc, limit: 2000 }),
-      getSessions(env, { sinceUtc: statusSinceUtc, limit: 1000 }),
+      getSessions(env, { sinceUtc: querySessionsSinceUtc, limit: 2000 }),
       getLatestSync(env),
       getLatestAnalyses(env),
       getSettings(env),
@@ -647,6 +647,8 @@ async function handleDashboard(request, env) {
       getSettingValue(env, MUSE_STATUS_SETTING_KEY),
       getHealthSamples(env, { sinceUtc: healthSinceUtc, limit: 8000 }),
     ]);
+  const sessions = days >= 45 ? allSessions : allSessions.filter((s) => s.endUtc >= sinceUtc);
+  const statusSessions = days <= 45 ? allSessions : allSessions.filter((s) => s.endUtc >= statusSinceUtc);
 
   let museStatus = null;
   if (rawMuseStatus) {

@@ -2434,6 +2434,8 @@ function renderAll() {
   renderDetailsView(detailsRange);
 }
 
+let lastDashboardLoadAt = 0;
+
 async function loadDashboard({ manual = false } = {}) {
   const btns = [$("#stage-refresh-button"), $("#refresh-button")].filter(Boolean);
   if (manual) {
@@ -2443,6 +2445,7 @@ async function loadDashboard({ manual = false } = {}) {
     const response = await fetch("/api/dashboard?days=90", { credentials: "same-origin" });
     if (!response.ok) throw new Error(`Dashboard API ${response.status}`);
     dashboard = await response.json();
+    lastDashboardLoadAt = Date.now();
     $("#loading").hidden = true;
     $("#dashboard-view").hidden = false;
     renderAll();
@@ -2677,5 +2680,16 @@ initScrubberInteractions();
 loadDashboard().catch(showError);
 setInterval(updateLiveClock, 15000);
 setInterval(() => {
-  if (dashboard) loadDashboard().catch(() => {});
+  if (dashboard && document.visibilityState === "visible") {
+    loadDashboard().catch(() => {});
+  }
 }, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => {
+  if (
+    document.visibilityState === "visible" &&
+    dashboard &&
+    Date.now() - lastDashboardLoadAt >= 5 * 60 * 1000
+  ) {
+    loadDashboard().catch(() => {});
+  }
+});
