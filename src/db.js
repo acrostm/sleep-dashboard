@@ -147,13 +147,15 @@ export function rowToSession(row) {
 }
 
 export async function getSessions(env, { sinceUtc = 0, limit = 2000 } = {}) {
+  const minStartUtc = sinceUtc > 0 ? Math.max(0, sinceUtc - 7 * 24 * 3600) : 0;
   const result = await env.DB.prepare(
     `SELECT * FROM sleep_sessions
-     WHERE end_utc >= ?
+     WHERE start_utc >= ?
+       AND end_utc >= ?
      ORDER BY start_utc ASC
      LIMIT ?`,
   )
-    .bind(sinceUtc, limit)
+    .bind(minStartUtc, sinceUtc, limit)
     .all();
   return (result.results || []).map(rowToSession);
 }
@@ -295,17 +297,29 @@ export async function upsertHealthSamples(env, samples, now = Math.floor(Date.no
     bucket.incoming.set(s.id, s);
   }
 
-  // Read existing samples in each metric's span first so unchanged rows consume zero D1 row writes,
-  // while still deleting stale overlapping rows if Shortcut `Group by` granularity changes.
+  // Read existing samples in each metric's bounded span first so unchanged rows consume zero D1 row writes,
+  // while still catching older wider-interval overlaps without scanning all historical rows.
+  const MAX_HEALTH_SPAN_SEC = 7 * 24 * 3600;
   const metricEntries = [...byMetric.entries()];
-  const selectStatements = metricEntries.map(([metricType, bucket]) =>
-    env.DB.prepare(
+  const selectStatements = metricEntries.map(([metricType, bucket]) => {
+    const lookbackStart = Math.max(0, bucket.minStart - MAX_HEALTH_SPAN_SEC);
+    return env.DB.prepare(
       `SELECT id, value, unit, source, source_timezone
        FROM health_samples
        WHERE metric_type = ?
+         AND start_utc >= ?
+         AND start_utc <= ?
          AND ((start_utc >= ? AND end_utc <= ?) OR (start_utc < ? AND end_utc > ?))`,
-    ).bind(metricType, bucket.minStart, bucket.maxEnd, bucket.maxEnd, bucket.minStart),
-  );
+    ).bind(
+      metricType,
+      lookbackStart,
+      bucket.maxEnd,
+      bucket.minStart,
+      bucket.maxEnd,
+      bucket.maxEnd,
+      bucket.minStart,
+    );
+  });
 
   const selectResults = [];
   for (let i = 0; i < selectStatements.length; i += 50) {
@@ -389,14 +403,16 @@ export async function upsertHealthSamples(env, samples, now = Math.floor(Date.no
 }
 
 export async function getHealthSamples(env, { sinceUtc = 0, limit = 5000 } = {}) {
+  const minStartUtc = sinceUtc > 0 ? Math.max(0, sinceUtc - 7 * 24 * 3600) : 0;
   const result = await env.DB.prepare(
     `SELECT id, metric_type, start_utc, end_utc, value, unit, source, source_timezone
      FROM health_samples
-     WHERE end_utc >= ?
+     WHERE start_utc >= ?
+       AND end_utc >= ?
      ORDER BY start_utc ASC
      LIMIT ?`,
   )
-    .bind(sinceUtc, limit)
+    .bind(minStartUtc, sinceUtc, limit)
     .all();
   return (result.results || []).map((row) => ({
     id: row.id,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rowToSession, upsertHealthSamples } from "../src/db.js";
+import { getHealthSamples, getSessions, rowToSession, upsertHealthSamples } from "../src/db.js";
 import { parseHealthIngest, summarizeHealthSignals } from "../src/health.js";
 import { insertSessions } from "../src/index.js";
 import {
@@ -684,10 +684,12 @@ test("upsertHealthSamples checks existing rows to skip unchanged writes and clea
         },
         runSync() {
           if (this.sql.includes("SELECT id, value, unit, source, source_timezone")) {
-            const [metricType, minStart, maxEnd, overlapMaxEnd, overlapMinStart] = this.args;
+            const [metricType, lookbackStart, maxStart, minStart, maxEnd, overlapMaxEnd, overlapMinStart] =
+              this.args;
             const results = [];
             for (const row of store.values()) {
               if (row.metric_type !== metricType) continue;
+              if (row.start_utc < lookbackStart || row.start_utc > maxStart) continue;
               const contained = row.start_utc >= minStart && row.end_utc <= maxEnd;
               const overlaps = row.start_utc < overlapMaxEnd && row.end_utc > overlapMinStart;
               if (contained || overlaps) results.push({ ...row });
@@ -924,3 +926,36 @@ test("insertSessions skips identical re-uploads under preserveWider and parseHea
   assert.equal(unitSamples[1].value, 98);
   assert.equal(unitSamples[2].value, 36.4);
 });
+
+test("getSessions and getHealthSamples bind start_utc lower bounds to avoid full index scans", async () => {
+  const captured = [];
+  const mockDb = {
+    prepare(sql) {
+      return {
+        sql,
+        args: [],
+        bind(...args) {
+          this.args = args;
+          return this;
+        },
+        async all() {
+          captured.push({ sql: this.sql, args: this.args });
+          return { results: [] };
+        },
+      };
+    },
+  };
+
+  const sinceUtc = 1_796_000_000;
+  await getSessions({ DB: mockDb }, { sinceUtc, limit: 500 });
+  await getHealthSamples({ DB: mockDb }, { sinceUtc, limit: 1000 });
+  await getSessions({ DB: mockDb }, { sinceUtc: 0, limit: 100 });
+
+  assert.equal(captured.length, 3);
+  assert.ok(captured[0].sql.includes("start_utc >= ?"));
+  assert.deepEqual(captured[0].args, [sinceUtc - 7 * 24 * 3600, sinceUtc, 500]);
+  assert.ok(captured[1].sql.includes("start_utc >= ?"));
+  assert.deepEqual(captured[1].args, [sinceUtc - 7 * 24 * 3600, sinceUtc, 1000]);
+  assert.deepEqual(captured[2].args, [0, 0, 100]);
+});
+
